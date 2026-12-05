@@ -4,15 +4,20 @@ A fast, keyboard-first RSS reader for the desktop, written in Rust on
 [GPUI](https://www.gpui.rs) (the UI framework behind Zed).
 
 - **Built for one reader's diet.** Hacker News, geohot's blog, and Sam
-  Altman's blog are built in. Substack publications are one keystroke away:
+  Altman's blog are built in. Substack publications are one shortcut away (`ctrl-n`):
   type a name (`stratechery`), a URL, or a custom domain, or import an OPML
   file of your subscriptions.
 - **Smooth.** Network, parsing, HTML conversion, and `fsync` all happen off
   the UI thread. The UI thread only merges finished data and renders
   virtualized lists.
+- **Looks and works like NetNewsWire.** Three panes: Smart Feeds (Today,
+  All Unread, Starred) and collapsible folders (Hacker News, Blogs,
+  Substack) with favicons and unread counts; a timeline of NetNewsWire-style
+  cells; and an article view with NetNewsWire's header, typography, and
+  inline images. NetNewsWire's single-key shortcuts, light and dark themes.
 - **A clean reading view.** Articles are converted once into a small
-  structured model (headings, paragraphs, quotes, lists, code, links) and
-  set in a serif reading column. No web view, no scripts, no trackers.
+  structured model (headings, paragraphs, quotes, lists, code, links,
+  images). No web view, no scripts, no trackers.
 - **Local.** Sources, read/unread state, and stars live in a crash-safe
   journal on your disk. No account, no sync.
 
@@ -36,27 +41,35 @@ Mesa's `lavapipe` works on a Wayland compositor.
 | Variable          | Effect                                                                 |
 |-------------------|------------------------------------------------------------------------|
 | `BUFFER_DATA_DIR` | Where the library lives. Default: the platform data dir + `/buffer`.   |
+| `BUFFER_THEME`    | `light` or `dark` overrides the system appearance.                     |
 | `RUST_LOG`        | Log filter for stderr, e.g. `info` or `buffer=debug`. Default: `warn`. |
 | `BUFFER_OTEL`     | `stdout` exports OpenTelemetry traces and metrics to stdout. Default: off. |
 
 ### Keys
 
-| Key                     | Action                                          |
-|-------------------------|-------------------------------------------------|
-| `j` / `k`, `↓` / `↑`    | next / previous entry (marks it read)           |
-| `J` / `K`, `]` / `[`    | next / previous source in the sidebar           |
-| `space` / `shift-space` | page the article down / up                      |
-| `ctrl-e` / `ctrl-y`     | scroll the article a line                       |
-| `o`, `enter`            | open the entry in the browser                   |
-| `c`                     | open the Hacker News discussion                 |
-| `s`                     | star / unstar                                   |
-| `m`                     | toggle read                                     |
-| `A`                     | mark the current source (or everything) read    |
-| `r` / `R`               | refresh the current source / everything         |
-| `a`                     | add a source (see below)                        |
-| `X` twice               | unsubscribe from the current source             |
-| `1` `2` `3`             | All / Unread / Starred                          |
-| `ctrl-q`                | quit                                            |
+NetNewsWire's shortcuts, with a few extras where they do not clash.
+
+| Key                       | Action                                                  |
+|---------------------------|---------------------------------------------------------|
+| `space` / `shift-space`   | page the article down / up; at the end, next unread     |
+| `n` or `+` / `-`          | next / previous unread (next unread moves on to the next feed) |
+| `↓` `j` / `↑`             | next / previous article (marks it read)                 |
+| `z` `]` `J` / `a` `[` `K` | next / previous row in the sidebar                      |
+| `r` or `u`                | toggle read                                             |
+| `s`                       | toggle star                                             |
+| `k`                       | mark all read in the timeline                           |
+| `o`                       | mark older (below the selection) read                   |
+| `m`                       | mark unread and go to the next unread                   |
+| `l`                       | mark all read and go to the next unread feed            |
+| `b`, `enter`              | open in browser                                         |
+| `c`                       | open the Hacker News discussion                         |
+| `,` / `.`                 | collapse / expand the selected folder                   |
+| `;` / `'`                 | collapse / expand all folders                           |
+| `1` `2` `3`               | Today / All Unread / Starred                            |
+| `ctrl-n`                  | add a feed (see below)                                  |
+| `R`, `ctrl-r`             | refresh all                                             |
+| `delete` twice            | unsubscribe from the selected feed                      |
+| `ctrl-q`                  | quit                                                    |
 
 ### Adding sources
 
@@ -72,9 +85,9 @@ Press `a` and type any of:
 | `https://example.com/feed.xml`           | any RSS, Atom, or JSON feed               |
 | `~/Downloads/subscriptions.opml`         | imports every feed in the OPML file       |
 
-Sources are grouped in the sidebar as Hacker News, Blogs, and Substack.
-Hacker News entries show points and comment counts, and `c` opens the
-discussion.
+Sources are grouped in the sidebar folders Hacker News, Blogs, and Substack.
+Hacker News items show the linked site, points, and comment counts, and `c`
+opens the discussion.
 
 ## Architecture
 
@@ -127,8 +140,18 @@ have no representation, and only `http`, `https`, and `mailto` links
 survive.
 
 **The UI** (`buffer-app/src/reader.rs` for state and keys, `view.rs` for
-rendering) uses `uniform_list` for the entry list and a virtualized `list`
-for the article, so only visible rows and paragraphs are laid out.
+rendering, `theme.rs` for NetNewsWire's palettes) uses `uniform_list` for
+the timeline and a virtualized `list` for the article, so only visible rows
+and paragraphs are laid out. Timeline titles and summaries are wrapped with
+GPUI's text shaper and cut at real line breaks, so they end on a word with
+an ellipsis instead of clipping.
+
+**Images** (favicons from each site's `/favicon.ico`, and up to 32 images
+per article) load through GPUI's `img()`, backed by `images.rs`: an
+`HttpClient` that hands downloads to 2 worker threads over a bounded queue,
+capped at 4 MiB per image. GPUI decodes off the UI thread; each article has
+its own image cache, dropped when you move on. Icons are SVGs compiled into
+the binary (`assets.rs`).
 
 ### TigerStyle
 
@@ -174,8 +197,8 @@ oversized bodies, pages that redirect and link to their feed, posts that are
 edited, re-dated, duplicated, untitled, deeply nested, or huge), which
 requests fail or time out, which disk writes tear, when the process
 crashes, and what the user does (types good and bad input into the
-add-source bar, imports OPML, toggles read and star, removes sources,
-refreshes). Each line ends with a fingerprint of the final library; the same
+add-source bar, imports OPML, toggles read and star, marks whole timelines
+or the part below a selection read, removes sources, refreshes). Each line ends with a fingerprint of the final library; the same
 seed always prints the same line. A failure prints the command that
 reproduces it, and the exit status is non-zero.
 
@@ -183,7 +206,11 @@ After every step the simulator checks:
 
 - the library's structural invariants and limits;
 - the live library equals the journal's replica;
-- views agree with counts (unread, starred, per source) and are sorted;
+- views agree with counts (unread, starred, per source and folder) and are
+  sorted; Today is exactly the last 24 hours of All; every entry is in
+  exactly one folder;
+- marking a timeline read marks exactly its unread entries, journaling
+  nothing when nothing changes;
 - requests in flight agree between engine and network, within the limit.
 
 After every crash it checks that recovery lands between the last
