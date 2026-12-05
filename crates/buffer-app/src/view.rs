@@ -1,6 +1,8 @@
 //! Rendering the reader in `NetNewsWire`'s three-pane layout: the sidebar of
 //! smart feeds and folders, the timeline, and the article.
 
+use std::time::Instant;
+
 use buffer_core::article::{Block, ListMarker};
 use buffer_core::library::{Entry, EntryId, FolderId, Source, View as Filter};
 use buffer_core::time::{Clock as _, Timestamp};
@@ -39,6 +41,7 @@ type Listener = Box<dyn Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static>;
 
 impl Render for Reader {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        let started = Instant::now();
         let theme = self.theme;
         let root = div()
             .key_context(self.key_context())
@@ -57,6 +60,7 @@ impl Render for Reader {
             .children(self.status.is_some().then(|| self.render_status(cx)))
             .children(self.sheet.is_some().then(|| self.render_sheet(cx)))
             .children(self.menu.is_some().then(|| self.render_menu(cx)))
+            .child(self.frames.end_of_frame(started))
     }
 }
 

@@ -9,6 +9,7 @@
 mod assets;
 mod clock;
 mod fetcher;
+mod frames;
 mod images;
 mod menus;
 mod overlays;
@@ -23,6 +24,7 @@ mod view;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::time::Instant;
 
 use buffer_core::engine::Engine;
 use buffer_core::journal::Journal;
@@ -35,14 +37,16 @@ use gpui::{
 use crate::assets::Assets;
 use crate::clock::SystemClock;
 use crate::fetcher::HttpFetcher;
+use crate::frames::Frames;
 use crate::images::ImageClient;
 use crate::reader::{Quit, Reader};
 use crate::storage::{FsDisk, Persistence};
 use crate::telemetry::Telemetry;
 
 fn main() -> ExitCode {
+    let launched = Instant::now();
     let telemetry = Telemetry::init();
-    let result = run();
+    let result = run(launched);
     telemetry.shutdown();
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -68,7 +72,7 @@ fn data_dir() -> PathBuf {
     dirs::data_dir().unwrap_or_else(|| PathBuf::from(".")).join("buffer")
 }
 
-fn run() -> Result<(), String> {
+fn run(launched: Instant) -> Result<(), String> {
     let dir = data_dir();
     let disk = FsDisk::open(dir.clone()).map_err(|error| format!("{}: {error}", dir.display()))?;
     let (journal, _recovery) = Journal::open(disk).map_err(|error| error.to_string())?;
@@ -103,7 +107,8 @@ fn run() -> Result<(), String> {
             ..Default::default()
         };
         let opened = cx.open_window(options, |window, cx| {
-            cx.new(|cx| Reader::new(engine, fetcher, persistence, wake, window, cx))
+            let frames = Frames::new(launched);
+            cx.new(|cx| Reader::new(engine, fetcher, persistence, wake, frames, window, cx))
         });
         if let Err(error) = opened {
             tracing::error!(%error, "could not open the window");

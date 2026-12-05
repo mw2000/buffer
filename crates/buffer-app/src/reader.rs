@@ -27,6 +27,7 @@ use gpui::{
 
 use crate::clock::SystemClock;
 use crate::fetcher::HttpFetcher;
+use crate::frames::Frames;
 use crate::menus::Menu;
 use crate::sheets::{AddFeed, Deletion, Sheet};
 use crate::storage::Persistence;
@@ -212,6 +213,7 @@ pub struct Reader {
 
     /// The engine's wake-up loop; dropping it stops the loop.
     pump_task: Task<()>,
+    pub frames: Frames,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -222,6 +224,7 @@ impl Reader {
         fetcher: HttpFetcher,
         persistence: Persistence,
         wake: flume::Receiver<()>,
+        frames: Frames,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Self {
@@ -256,6 +259,7 @@ impl Reader {
             status: None,
             status_timer: Task::ready(()),
             pump_task: Task::ready(()),
+            frames,
             _subscriptions: vec![appearance, quit],
         };
         reader.rebuild_sidebar();
