@@ -5,7 +5,7 @@ use core::ops::Range;
 use buffer_core::article::{RichText, SpanStyle};
 use gpui::{
     AnyElement, ElementId, FontStyle, FontWeight, HighlightStyle, InteractiveText, IntoElement,
-    SharedString, StyledText, UnderlineStyle, px,
+    SharedString, StyledText,
 };
 
 use crate::theme::Theme;
@@ -68,13 +68,7 @@ fn apply(style: &mut HighlightStyle, span: &SpanStyle, theme: &Theme) {
         SpanStyle::Bold => style.font_weight = Some(FontWeight::SEMIBOLD),
         SpanStyle::Italic => style.font_style = Some(FontStyle::Italic),
         SpanStyle::Code => style.background_color = Some(theme.code_bg),
-        SpanStyle::Link(_) => {
-            style.color = Some(theme.accent);
-            style.underline = Some(UnderlineStyle {
-                thickness: px(1.0),
-                color: Some(theme.accent_soft),
-                wavy: false,
-            });
-        }
+        // NetNewsWire's links: coloured, not underlined.
+        SpanStyle::Link(_) => style.color = Some(theme.link),
     }
 }

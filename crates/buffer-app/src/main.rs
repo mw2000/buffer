@@ -6,8 +6,10 @@
 
 #![allow(unreachable_pub, reason = "a binary exports nothing; `pub` marks module interfaces")]
 
+mod assets;
 mod clock;
 mod fetcher;
+mod images;
 mod reader;
 mod rich_text;
 mod storage;
@@ -17,6 +19,7 @@ mod view;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use buffer_core::engine::{Command, Engine};
 use buffer_core::journal::Journal;
@@ -27,8 +30,10 @@ use gpui::{
     size,
 };
 
+use crate::assets::Assets;
 use crate::clock::SystemClock;
 use crate::fetcher::HttpFetcher;
+use crate::images::ImageClient;
 use crate::reader::{Quit, Reader};
 use crate::storage::{FsDisk, Persistence};
 use crate::telemetry::Telemetry;
@@ -81,8 +86,10 @@ fn run() -> Result<(), String> {
     let persistence = Persistence::start(journal).map_err(|error| error.to_string())?;
     let (wake_sender, wake) = flume::bounded::<()>(1);
     let fetcher = HttpFetcher::start(&wake_sender).map_err(|error| error.to_string())?;
+    let images = ImageClient::start().map_err(|error| error.to_string())?;
 
-    Application::new().run(move |cx: &mut App| {
+    let application = Application::new().with_assets(Assets).with_http_client(Arc::new(images));
+    application.run(move |cx: &mut App| {
         reader::bind_keys(cx);
         cx.on_action(|_: &Quit, cx| cx.quit());
         cx.on_window_closed(|cx| {

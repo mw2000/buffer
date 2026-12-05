@@ -11,10 +11,10 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use buffer_core::article::Article;
+use buffer_core::article::{Article, Block};
 use buffer_core::engine::{Command, Engine};
 use buffer_core::library::{EntryId, Op, OpError, SourceId, View as Filter};
-use buffer_core::limits::INPUT_BYTES_MAX;
+use buffer_core::limits::{ARTICLE_IMAGES_MAX, ENTRIES_MAX, INPUT_BYTES_MAX};
 use buffer_core::opml;
 use buffer_core::source::{SourceGroup, SourceInput, parse_input};
 use buffer_core::text::truncated;
@@ -36,20 +36,28 @@ actions!(
         PrevEntry,
         NextSource,
         PrevSource,
-        PageDown,
+        ScrollOrNextUnread,
         PageUp,
         ScrollDown,
         ScrollUp,
+        NextUnread,
+        PrevUnread,
         OpenInBrowser,
         OpenComments,
         ToggleRead,
         ToggleStar,
         MarkAllRead,
-        Refresh,
+        MarkOlderRead,
+        MarkUnreadAndNext,
+        MarkAllReadAndNext,
+        CollapseFolder,
+        ExpandFolder,
+        CollapseAll,
+        ExpandAll,
         RefreshAll,
         AddSource,
         RemoveSource,
-        ShowAll,
+        ShowToday,
         ShowUnread,
         ShowStarred,
         Quit,
@@ -73,33 +81,55 @@ const PAGE_FRACTION: f32 = 0.85;
 const STATUS_DURATION: Duration = Duration::from_secs(4);
 const STATUS_ERROR_DURATION: Duration = Duration::from_secs(10);
 
-/// The keymap. Reader keys only apply when no text field is open.
+/// The keymap: `NetNewsWire`'s single-key shortcuts, plus vim-style extras
+/// where they do not clash. Reader keys only apply when no text field is open.
 pub fn bind_keys(cx: &mut App) {
     let reader = Some(READER_CONTEXT);
     cx.bind_keys([
-        KeyBinding::new("j", NextEntry, reader),
+        // Moving through the timeline and the sidebar.
         KeyBinding::new("down", NextEntry, reader),
-        KeyBinding::new("k", PrevEntry, reader),
+        KeyBinding::new("j", NextEntry, reader),
         KeyBinding::new("up", PrevEntry, reader),
-        KeyBinding::new("shift-j", NextSource, reader),
+        KeyBinding::new("z", NextSource, reader),
         KeyBinding::new("]", NextSource, reader),
-        KeyBinding::new("shift-k", PrevSource, reader),
+        KeyBinding::new("shift-j", NextSource, reader),
+        KeyBinding::new("a", PrevSource, reader),
         KeyBinding::new("[", PrevSource, reader),
-        KeyBinding::new("space", PageDown, reader),
+        KeyBinding::new("shift-k", PrevSource, reader),
+        // Reading.
+        KeyBinding::new("space", ScrollOrNextUnread, reader),
         KeyBinding::new("shift-space", PageUp, reader),
         KeyBinding::new("ctrl-e", ScrollDown, reader),
         KeyBinding::new("ctrl-y", ScrollUp, reader),
-        KeyBinding::new("o", OpenInBrowser, reader),
+        KeyBinding::new("n", NextUnread, reader),
+        KeyBinding::new("+", NextUnread, reader),
+        KeyBinding::new("shift-=", NextUnread, reader),
+        KeyBinding::new("-", PrevUnread, reader),
+        KeyBinding::new("b", OpenInBrowser, reader),
         KeyBinding::new("enter", OpenInBrowser, reader),
         KeyBinding::new("c", OpenComments, reader),
-        KeyBinding::new("m", ToggleRead, reader),
+        // Marking.
+        KeyBinding::new("r", ToggleRead, reader),
+        KeyBinding::new("u", ToggleRead, reader),
         KeyBinding::new("s", ToggleStar, reader),
-        KeyBinding::new("shift-a", MarkAllRead, reader),
-        KeyBinding::new("r", Refresh, reader),
+        KeyBinding::new("k", MarkAllRead, reader),
+        KeyBinding::new("o", MarkOlderRead, reader),
+        KeyBinding::new("m", MarkUnreadAndNext, reader),
+        KeyBinding::new("l", MarkAllReadAndNext, reader),
+        // Folders.
+        KeyBinding::new(",", CollapseFolder, reader),
+        KeyBinding::new(".", ExpandFolder, reader),
+        KeyBinding::new(";", CollapseAll, reader),
+        KeyBinding::new("'", ExpandAll, reader),
+        // Subscriptions.
         KeyBinding::new("shift-r", RefreshAll, reader),
-        KeyBinding::new("a", AddSource, reader),
+        KeyBinding::new("secondary-r", RefreshAll, reader),
+        KeyBinding::new("secondary-n", AddSource, reader),
         KeyBinding::new("shift-x", RemoveSource, reader),
-        KeyBinding::new("1", ShowAll, reader),
+        KeyBinding::new("delete", RemoveSource, reader),
+        KeyBinding::new("backspace", RemoveSource, reader),
+        // Smart feeds.
+        KeyBinding::new("1", ShowToday, reader),
         KeyBinding::new("2", ShowUnread, reader),
         KeyBinding::new("3", ShowStarred, reader),
         KeyBinding::new("ctrl-q", Quit, None),
@@ -107,13 +137,23 @@ pub fn bind_keys(cx: &mut App) {
     ]);
 }
 
+/// Space below an article's last block, so its end can be read mid-screen.
+pub const ARTICLE_TAIL: f32 = 160.0;
+
 /// One row of the sidebar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SidebarRow {
-    /// A selectable view: a smart view or one source.
+    /// A section heading: "Smart Feeds" or "Feeds".
+    Heading(&'static str),
+    /// A selectable timeline: a smart feed, a folder, or one source.
     Filter(Filter),
-    /// A section heading.
-    Header(SourceGroup),
+}
+
+/// Unread counts of the smart feeds that need a scan to count.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SmartCounts {
+    pub today: u32,
+    pub starred: u32,
 }
 
 /// A transient message at the bottom of the window.
@@ -142,15 +182,23 @@ pub struct Reader {
     persistence: Persistence,
 
     pub sidebar: Vec<SidebarRow>,
+    /// Folders the user collapsed.
+    pub collapsed: BTreeSet<SourceGroup>,
+    /// Every source in sidebar order, collapsed or not; "next unread" walks it.
+    source_order: Vec<SourceId>,
+    pub counts: SmartCounts,
     pub filter: Filter,
-    /// The entries listed, newest first.
+    /// The timeline, newest first.
     pub entries: Vec<EntryId>,
     pub selected: Option<EntryId>,
     pub entry_scroll: UniformListScrollHandle,
-    /// The reading pane: item 0 is the header, then one item per block.
+    /// The article pane: item 0 is the header, then one item per block.
     pub article: ListState,
-    /// The article the reading pane was laid out for.
+    /// The article the pane was laid out for.
     article_shown: Option<Arc<Article>>,
+    /// Blocks of the shown article whose images render inline; at most
+    /// [`ARTICLE_IMAGES_MAX`]. Later images render as links.
+    pub inline_images: BTreeSet<usize>,
 
     pub input: Option<InputField>,
     pub status: Option<Status>,
@@ -189,12 +237,16 @@ impl Reader {
             fetcher,
             persistence,
             sidebar: Vec::new(),
-            filter: Filter::All,
+            collapsed: BTreeSet::new(),
+            source_order: Vec::new(),
+            counts: SmartCounts::default(),
+            filter: Filter::Today,
             entries: Vec::new(),
             selected: None,
             entry_scroll: UniformListScrollHandle::new(),
             article: ListState::new(0, ListAlignment::Top, px(1000.0)),
             article_shown: None,
+            inline_images: BTreeSet::new(),
             input: None,
             status: None,
             status_timer: Task::ready(()),
@@ -204,6 +256,7 @@ impl Reader {
         };
         reader.rebuild_sidebar();
         reader.refresh_entries();
+        reader.recount();
         reader.pump_task = Self::spawn_pump(wake, cx);
         window.focus(&reader.focus);
         reader
@@ -260,48 +313,65 @@ impl Reader {
         }
         self.persistence.persist(ops);
         let changes_listing = ops.iter().any(|op| {
-            !matches!(op, Op::SetRead { .. } | Op::SetStarred { .. } | Op::MarkAllRead { .. })
+            !matches!(op, Op::SetRead { .. } | Op::SetStarred { .. } | Op::MarkRead { .. })
         });
         if changes_listing {
             self.rebuild_sidebar();
             self.refresh_entries();
         }
+        self.recount();
         self.sync_article();
     }
 
-    /// Sidebar rows: smart views, then each non-empty group of sources.
+    fn recount(&mut self) {
+        let library = self.engine.library();
+        let now = self.clock.now();
+        self.counts = SmartCounts {
+            today: library.unread_in(Filter::Today, now),
+            starred: library.unread_in(Filter::Starred, now),
+        };
+    }
+
+    /// Sidebar rows: the smart feeds, then each folder and, unless it is
+    /// collapsed, its sources. The three folders always show.
     fn rebuild_sidebar(&mut self) {
         let library = self.engine.library();
         let mut rows = vec![
-            SidebarRow::Filter(Filter::All),
+            SidebarRow::Heading("Smart Feeds"),
+            SidebarRow::Filter(Filter::Today),
             SidebarRow::Filter(Filter::Unread),
             SidebarRow::Filter(Filter::Starred),
+            SidebarRow::Heading("Feeds"),
         ];
+        self.source_order.clear();
         for group in SourceGroup::ALL {
             let mut sources: Vec<_> =
                 library.sources().filter(|source| source.kind.group() == group).collect();
-            if sources.is_empty() {
-                continue;
-            }
             sources.sort_by_cached_key(|source| (source.title.to_lowercase(), source.id));
-            rows.push(SidebarRow::Header(group));
-            rows.extend(sources.iter().map(|source| SidebarRow::Filter(Filter::Source(source.id))));
+            self.source_order.extend(sources.iter().map(|source| source.id));
+            rows.push(SidebarRow::Filter(Filter::Group(group)));
+            if !self.collapsed.contains(&group) {
+                rows.extend(
+                    sources.iter().map(|source| SidebarRow::Filter(Filter::Source(source.id))),
+                );
+            }
         }
+        assert_eq!(self.source_order.len(), library.source_count());
         self.sidebar = rows;
         if let Filter::Source(id) = self.filter
             && library.source(id).is_none()
         {
-            self.set_filter(Filter::All);
+            self.set_filter(Filter::Today);
         }
     }
 
-    /// Re-lists entries for the current filter, keeping the selection.
+    /// Re-lists the timeline for the current filter, keeping the selection.
     fn refresh_entries(&mut self) {
         let library = self.engine.library();
-        let mut entries = library.entries_in(self.filter);
+        let mut entries = library.entries_in(self.filter, self.clock.now());
         if self.filter == Filter::Unread {
             // Entries read during this visit stay listed until the view changes,
-            // so the list does not jump under the reader.
+            // so the timeline does not jump under the reader.
             let listed: BTreeSet<EntryId> = entries.iter().copied().collect();
             let read_here = self.entries.iter().copied();
             entries.extend(
@@ -312,13 +382,14 @@ impl Reader {
                 (Reverse(published), Reverse(*id))
             });
         }
+        assert!(entries.len() <= ENTRIES_MAX);
         self.entries = entries;
         if self.selected.is_some_and(|id| library.entry(id).is_none()) {
             self.selected = None;
         }
     }
 
-    /// Lays the reading pane out again if the shown article changed.
+    /// Lays the article pane out again if the shown article changed.
     fn sync_article(&mut self) {
         let article = self
             .selected
@@ -333,8 +404,15 @@ impl Reader {
             return;
         }
         self.article_shown = article.cloned();
-        let blocks = self.article_shown.as_ref().map_or(0, |article| article.blocks.len());
-        let items = if self.article_shown.is_some() { 1 + blocks } else { 0 };
+        let blocks = self.article_shown.as_ref().map_or(&[][..], |article| &article.blocks[..]);
+        self.inline_images = blocks
+            .iter()
+            .enumerate()
+            .filter(|(_, block)| matches!(block, Block::Image { .. }))
+            .map(|(index, _)| index)
+            .take(ARTICLE_IMAGES_MAX)
+            .collect();
+        let items = if self.article_shown.is_some() { 1 + blocks.len() } else { 0 };
         self.article.reset(items);
     }
 
@@ -346,6 +424,11 @@ impl Reader {
         self.pending_removal = None;
         self.entries.clear();
         self.refresh_entries();
+        // The article pane shows only an article of this timeline.
+        if self.selected_index().is_none() {
+            self.selected = None;
+            self.sync_article();
+        }
         self.entry_scroll.scroll_to_item(0, ScrollStrategy::Top);
     }
 
@@ -369,14 +452,17 @@ impl Reader {
         cx.notify();
     }
 
+    fn selected_index(&self) -> Option<usize> {
+        let id = self.selected?;
+        self.entries.iter().position(|listed| *listed == id)
+    }
+
     fn move_entry(&mut self, step: isize, cx: &mut Context<'_, Self>) {
         if self.entries.is_empty() {
             return;
         }
-        let current =
-            self.selected.and_then(|id| self.entries.iter().position(|listed| *listed == id));
         let last = self.entries.len() - 1;
-        let next = match current {
+        let next = match self.selected_index() {
             None => 0,
             Some(index) => index.saturating_add_signed(step).min(last),
         };
@@ -385,20 +471,107 @@ impl Reader {
         }
     }
 
+    /// The selectable sidebar rows, in order.
+    fn visible_filters(&self) -> Vec<Filter> {
+        let rows = self.sidebar.iter();
+        rows.filter_map(|row| match row {
+            SidebarRow::Filter(filter) => Some(*filter),
+            SidebarRow::Heading(_) => None,
+        })
+        .collect()
+    }
+
     fn move_filter(&mut self, step: isize, cx: &mut Context<'_, Self>) {
-        let filters: Vec<Filter> = self
-            .sidebar
-            .iter()
-            .filter_map(|row| match row {
-                SidebarRow::Filter(filter) => Some(*filter),
-                SidebarRow::Header(_) => None,
-            })
-            .collect();
+        let filters = self.visible_filters();
         let current = filters.iter().position(|filter| *filter == self.filter).unwrap_or(0);
         let next = current.saturating_add_signed(step).min(filters.len().saturating_sub(1));
         if let Some(&filter) = filters.get(next) {
             self.select_filter(filter, cx);
         }
+    }
+
+    fn is_unread(&self, id: EntryId) -> bool {
+        self.engine.library().entry(id).is_some_and(|entry| !entry.read)
+    }
+
+    /// The next unread entry in the timeline after the selection, wrapping
+    /// around; never the selection itself.
+    fn unread_after_selection(&self) -> Option<EntryId> {
+        let start = self.selected_index().map_or(0, |index| index + 1);
+        let (before, after) = self.entries.split_at(start);
+        after
+            .iter()
+            .chain(before)
+            .copied()
+            .find(|id| Some(*id) != self.selected && self.is_unread(*id))
+    }
+
+    fn unread_before_selection(&self) -> Option<EntryId> {
+        let end = self.selected_index()?;
+        self.entries[..end].iter().rev().copied().find(|id| self.is_unread(*id))
+    }
+
+    /// `NetNewsWire`'s next unread: the next unread entry in this timeline,
+    /// else the first unread entry of the next source that has one.
+    pub fn next_unread(&mut self, cx: &mut Context<'_, Self>) {
+        if let Some(id) = self.unread_after_selection() {
+            self.select_entry(id, cx);
+        } else if !self.next_unread_source(cx) {
+            self.show("No unread articles", false, cx);
+        }
+    }
+
+    fn prev_unread(&mut self, cx: &mut Context<'_, Self>) {
+        match self.unread_before_selection() {
+            Some(id) => self.select_entry(id, cx),
+            None => self.show("No earlier unread articles", false, cx),
+        }
+    }
+
+    /// Opens the next source in sidebar order that has unread entries and
+    /// selects its newest unread one. Returns whether there was one.
+    fn next_unread_source(&mut self, cx: &mut Context<'_, Self>) -> bool {
+        let library = self.engine.library();
+        let current = match self.filter {
+            Filter::Source(id) => self.source_order.iter().position(|source| *source == id),
+            _ => None,
+        };
+        let start = current.map_or(0, |index| index + 1);
+        let (before, after) = self.source_order.split_at(start);
+        let unread = |id: &&SourceId| library.source(**id).is_some_and(|source| source.unread > 0);
+        let Some(&source) = after.iter().chain(before).find(unread) else { return false };
+        let group = library.source(source).map(|source| source.kind.group());
+        if let Some(group) = group
+            && self.collapsed.remove(&group)
+        {
+            self.rebuild_sidebar();
+        }
+        self.set_filter(Filter::Source(source));
+        if let Some(id) = self.entries.iter().copied().find(|id| self.is_unread(*id)) {
+            self.select_entry(id, cx);
+        }
+        cx.notify();
+        true
+    }
+
+    /// Space: page down through the article, then on to the next unread.
+    fn scroll_or_next_unread(&mut self, cx: &mut Context<'_, Self>) {
+        if self.selected.is_some() && !self.article_at_end() {
+            self.scroll_article(self.page_height());
+            cx.notify();
+        } else {
+            self.next_unread(cx);
+        }
+    }
+
+    /// Whether the end of the article's text is on screen.
+    fn article_at_end(&self) -> bool {
+        let last = self.article.item_count().saturating_sub(1);
+        let viewport = self.article.viewport_bounds();
+        // An unmeasured last item has never been near the viewport.
+        self.article
+            .bounds_for_item(last)
+            .is_some_and(|item| item.bottom() - px(ARTICLE_TAIL) <= viewport.bottom() + px(1.0))
     }
 
     fn scroll_article(&self, distance: f32) {
@@ -432,9 +605,12 @@ impl Reader {
     }
 
     pub fn open_selected(&mut self, comments: bool, cx: &mut Context<'_, Self>) {
+        if self.selected.is_none() {
+            return;
+        }
         match self.selected_url(comments) {
             Some(url) => cx.open_url(&url),
-            None => self.show("This entry has no link", true, cx),
+            None => self.show("This article has no link", true, cx),
         }
         cx.notify();
     }
@@ -453,38 +629,103 @@ impl Reader {
         self.run(Command::SetStarred(id, !starred), cx);
     }
 
-    fn scope(&self) -> Option<SourceId> {
-        match self.filter {
-            Filter::Source(id) => Some(id),
-            Filter::All | Filter::Unread | Filter::Starred => None,
+    /// Marks the whole timeline read.
+    pub fn mark_all_read(&mut self, cx: &mut Context<'_, Self>) {
+        self.run(Command::MarkRead(self.entries.clone()), cx);
+        cx.notify();
+    }
+
+    /// Marks every entry below the selection, which are older, read.
+    fn mark_older_read(&mut self, cx: &mut Context<'_, Self>) {
+        let Some(index) = self.selected_index() else { return };
+        let older = self.entries[index + 1..].to_vec();
+        self.run(Command::MarkRead(older), cx);
+        cx.notify();
+    }
+
+    fn mark_unread_and_next(&mut self, cx: &mut Context<'_, Self>) {
+        let Some(id) = self.selected else { return };
+        if !self.is_unread(id) {
+            self.run(Command::SetRead(id, false), cx);
+        }
+        self.next_unread(cx);
+    }
+
+    fn mark_all_read_and_next(&mut self, cx: &mut Context<'_, Self>) {
+        self.mark_all_read(cx);
+        if !self.next_unread_source(cx) {
+            self.show("No unread articles", false, cx);
         }
     }
 
-    fn refresh(&mut self, everything: bool, cx: &mut Context<'_, Self>) {
-        let scope = if everything { None } else { self.scope() };
-        self.run(Command::Refresh(scope), cx);
-        let label = scope
-            .and_then(|id| self.engine.library().source(id))
-            .map_or_else(|| "all sources".to_owned(), |source| source.title.clone());
-        self.show(format!("Refreshing {label}…"), false, cx);
+    /// The folder of the selected sidebar row.
+    fn selected_group(&self) -> Option<SourceGroup> {
+        match self.filter {
+            Filter::Group(group) => Some(group),
+            Filter::Source(id) => {
+                self.engine.library().source(id).map(|source| source.kind.group())
+            }
+            Filter::All | Filter::Unread | Filter::Starred | Filter::Today => None,
+        }
+    }
+
+    pub fn set_collapsed(
+        &mut self,
+        group: SourceGroup,
+        collapse: bool,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if collapse {
+            // A collapsing folder takes the selection of its hidden sources.
+            if self.selected_group() == Some(group) {
+                self.set_filter(Filter::Group(group));
+            }
+            self.collapsed.insert(group);
+        } else {
+            self.collapsed.remove(&group);
+        }
+        self.rebuild_sidebar();
+        cx.notify();
+    }
+
+    pub fn toggle_folder(&mut self, group: SourceGroup, cx: &mut Context<'_, Self>) {
+        let collapse = !self.collapsed.contains(&group);
+        self.set_collapsed(group, collapse, cx);
+    }
+
+    fn set_all_collapsed(&mut self, collapse: bool, cx: &mut Context<'_, Self>) {
+        for group in SourceGroup::ALL {
+            self.set_collapsed(group, collapse, cx);
+        }
+    }
+
+    pub fn refresh_all(&mut self, cx: &mut Context<'_, Self>) {
+        self.run(Command::Refresh(None), cx);
+        self.show("Refreshing all feeds…", false, cx);
     }
 
     fn remove_selected_source(&mut self, cx: &mut Context<'_, Self>) {
-        let Some(id) = self.scope() else {
-            self.show("Select a source in the sidebar to remove it", true, cx);
+        let Filter::Source(id) = self.filter else {
+            self.show("Select a feed in the sidebar to unsubscribe", true, cx);
             return;
         };
         let title =
             self.engine.library().source(id).map(|source| source.title.clone()).unwrap_or_default();
         if self.pending_removal != Some(id) {
             self.pending_removal = Some(id);
-            self.show(format!("Press shift-x again to unsubscribe from {title}"), true, cx);
+            self.show(format!("Press delete again to unsubscribe from {title}"), true, cx);
             return;
         }
         self.pending_removal = None;
         if self.run(Command::RemoveSource(id), cx) {
             self.show(format!("Unsubscribed from {title}"), false, cx);
         }
+    }
+
+    pub fn open_input(&mut self, cx: &mut Context<'_, Self>) {
+        self.input = Some(InputField::default());
+        self.status = None;
+        cx.notify();
     }
 
     /// Submits the add-source field.
@@ -558,7 +799,7 @@ impl Reader {
         } else {
             String::new()
         };
-        self.show(format!("Imported {added} new sources{skipped}"), false, cx);
+        self.show(format!("Imported {added} new feeds{skipped}"), false, cx);
         cx.notify();
     }
 
@@ -604,10 +845,9 @@ impl Reader {
             .on_action(cx.listener(|this, _: &PrevEntry, _, cx| this.move_entry(-1, cx)))
             .on_action(cx.listener(|this, _: &NextSource, _, cx| this.move_filter(1, cx)))
             .on_action(cx.listener(|this, _: &PrevSource, _, cx| this.move_filter(-1, cx)))
-            .on_action(cx.listener(|this, _: &PageDown, _, cx| {
-                this.scroll_article(this.page_height());
-                cx.notify();
-            }))
+            .on_action(
+                cx.listener(|this, _: &ScrollOrNextUnread, _, cx| this.scroll_or_next_unread(cx)),
+            )
             .on_action(cx.listener(|this, _: &PageUp, _, cx| {
                 this.scroll_article(-this.page_height());
                 cx.notify();
@@ -620,26 +860,41 @@ impl Reader {
                 this.scroll_article(-SCROLL_STEP);
                 cx.notify();
             }))
+            .on_action(cx.listener(|this, _: &NextUnread, _, cx| this.next_unread(cx)))
+            .on_action(cx.listener(|this, _: &PrevUnread, _, cx| this.prev_unread(cx)))
             .on_action(cx.listener(|this, _: &OpenInBrowser, _, cx| this.open_selected(false, cx)))
             .on_action(cx.listener(|this, _: &OpenComments, _, cx| this.open_selected(true, cx)))
             .on_action(cx.listener(|this, _: &ToggleRead, _, cx| this.toggle_read_selected(cx)))
             .on_action(cx.listener(|this, _: &ToggleStar, _, cx| this.toggle_star_selected(cx)))
-            .on_action(cx.listener(|this, _: &MarkAllRead, _, cx| {
-                let scope = this.scope();
-                this.run(Command::MarkAllRead(scope), cx);
+            .on_action(cx.listener(|this, _: &MarkAllRead, _, cx| this.mark_all_read(cx)))
+            .on_action(cx.listener(|this, _: &MarkOlderRead, _, cx| this.mark_older_read(cx)))
+            .on_action(
+                cx.listener(|this, _: &MarkUnreadAndNext, _, cx| this.mark_unread_and_next(cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &MarkAllReadAndNext, _, cx| this.mark_all_read_and_next(cx)),
+            )
+            .on_action(cx.listener(|this, _: &CollapseFolder, _, cx| {
+                if let Some(group) = this.selected_group() {
+                    this.set_collapsed(group, true, cx);
+                }
             }))
-            .on_action(cx.listener(|this, _: &Refresh, _, cx| this.refresh(false, cx)))
-            .on_action(cx.listener(|this, _: &RefreshAll, _, cx| this.refresh(true, cx)))
-            .on_action(cx.listener(|this, _: &AddSource, _, cx| {
-                this.input = Some(InputField::default());
-                this.status = None;
-                cx.notify();
+            .on_action(cx.listener(|this, _: &ExpandFolder, _, cx| {
+                if let Some(group) = this.selected_group() {
+                    this.set_collapsed(group, false, cx);
+                }
             }))
+            .on_action(cx.listener(|this, _: &CollapseAll, _, cx| this.set_all_collapsed(true, cx)))
+            .on_action(cx.listener(|this, _: &ExpandAll, _, cx| this.set_all_collapsed(false, cx)))
+            .on_action(cx.listener(|this, _: &RefreshAll, _, cx| this.refresh_all(cx)))
+            .on_action(cx.listener(|this, _: &AddSource, _, cx| this.open_input(cx)))
             .on_action(cx.listener(|this, _: &RemoveSource, _, cx| {
                 this.remove_selected_source(cx);
                 cx.notify();
             }))
-            .on_action(cx.listener(|this, _: &ShowAll, _, cx| this.select_filter(Filter::All, cx)))
+            .on_action(
+                cx.listener(|this, _: &ShowToday, _, cx| this.select_filter(Filter::Today, cx)),
+            )
             .on_action(
                 cx.listener(|this, _: &ShowUnread, _, cx| this.select_filter(Filter::Unread, cx)),
             )
