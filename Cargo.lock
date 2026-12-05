@@ -36,6 +36,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "buffer-sim"
+version = "0.2.0"
+dependencies = [
+ "buffer-core",
+ "jiff",
+ "serde_json",
+ "url",
+]
+
+[[package]]
 name = "bumpalo"
 version = "3.20.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"

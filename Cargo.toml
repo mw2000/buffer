@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/buffer-core"]
+members = ["crates/buffer-core", "crates/buffer-sim"]
 
 [workspace.package]
 version = "0.2.0"
@@ -10,6 +10,8 @@ repository = "https://github.com/mw2000/buffer"
 rust-version = "1.90"
 
 [workspace.dependencies]
+buffer-core = { path = "crates/buffer-core" }
+
 crc32fast = "1.5"
 feed-rs = "3.1"
 opentelemetry = { version = "0.33", default-features = false, features = ["trace", "metrics"] }

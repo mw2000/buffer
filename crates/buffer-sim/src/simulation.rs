@@ -1,0 +1,498 @@
+//! One seeded run: a user, a web, a disk, and a lot of bad luck.
+//!
+//! Each step advances the simulated clock, pumps the engine against the
+//! simulated network, maybe performs a random user action, maybe crashes the
+//! process, and then checks every invariant. A run ends with a quiet phase
+//! (no faults) that checks liveness: every source must refresh successfully.
+
+use core::fmt;
+
+use buffer_core::engine::{Command, Engine};
+use buffer_core::journal::{Journal, JournalError};
+use buffer_core::library::{EntryId, Library, Op, OpError, SourceId, View};
+use buffer_core::limits::{ENTRIES_PER_SOURCE_MAX, JOURNAL_BATCH_MAX, SOURCES_MAX};
+use buffer_core::opml;
+use buffer_core::prng::Prng;
+use buffer_core::source::{SourceInput, SourceKind, parse_input};
+use buffer_core::time::{Clock, Timestamp};
+
+use crate::disk::{DiskFaults, SimDisk};
+use crate::network::{SimClock, SimNetwork};
+use crate::web::{SIM_EPOCH, SimWeb};
+
+const SECOND: u64 = 1000;
+const MINUTE: u64 = 60 * SECOND;
+const HOUR: u64 = 60 * MINUTE;
+
+/// Steps of the final fault-free phase, one simulated minute each. Long
+/// enough for the slowest backoff (`BACKOFF_MAX` plus jitter) to expire.
+const QUIET_STEPS: u64 = 3 * 60;
+
+/// Attempts to reopen the journal after a crash; disk faults are transient.
+const RECOVERY_ATTEMPTS_MAX: u32 = 16;
+
+const FAULTY_DISK: DiskFaults = DiskFaults { append: 2, sync: 2, replace: 2 };
+const HEALTHY_DISK: DiskFaults = DiskFaults { append: 0, sync: 0, replace: 0 };
+
+/// Parameters of one run.
+#[derive(Clone, Copy, Debug)]
+pub struct Options {
+    pub seed: u64,
+    pub steps: u64,
+}
+
+/// What a run did, for the summary line.
+#[derive(Clone, Debug, Default)]
+pub struct Report {
+    pub seed: u64,
+    pub steps: u64,
+    pub actions: u64,
+    pub ops: u64,
+    pub crashes: u64,
+    pub torn_bytes: usize,
+    pub fetches: u64,
+    pub sources: usize,
+    pub entries: usize,
+    pub max_entries: usize,
+    pub disk_bytes: usize,
+    /// Hash of the final library; equal seeds must give equal fingerprints.
+    pub fingerprint: u64,
+}
+
+impl fmt::Display for Report {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "seed {:>20}: {} steps, {} actions, {} ops, {} fetches, {} crashes ({} torn bytes), \
+             {} sources, {} entries (peak {}), disk {} KiB, fingerprint {:016x}",
+            self.seed,
+            self.steps,
+            self.actions,
+            self.ops,
+            self.fetches,
+            self.crashes,
+            self.torn_bytes,
+            self.sources,
+            self.entries,
+            self.max_entries,
+            self.disk_bytes / 1024,
+            self.fingerprint
+        )
+    }
+}
+
+struct Simulation {
+    rng: Prng,
+    clock: SimClock,
+    network: SimNetwork,
+    engine: Engine,
+    disk: SimDisk,
+    journal: Option<Journal<SimDisk>>,
+    /// The library as of `checkpoint_seq`, the last op known to be durable.
+    checkpoint: Library,
+    checkpoint_seq: u64,
+    /// Ops appended after the checkpoint, not yet known to be durable.
+    pending: Vec<Op>,
+    report: Report,
+}
+
+/// Runs one seed to completion. Panics on the first invariant violation.
+pub fn run(options: Options) -> Report {
+    let mut simulation = Simulation::new(options.seed);
+    for _ in 0..options.steps {
+        simulation.step();
+    }
+    simulation.quiesce();
+    simulation.crash_and_recover();
+    simulation.check();
+    simulation.report.steps = options.steps;
+    simulation.finish()
+}
+
+impl Simulation {
+    fn new(seed: u64) -> Self {
+        let mut rng = Prng::new(seed);
+        let clock = SimClock::new(SIM_EPOCH);
+        let network = SimNetwork::new(clock.clone(), SimWeb::new(rng.next_u64()), rng.next_u64());
+        let disk = SimDisk::new(rng.next_u64(), FAULTY_DISK);
+        let (journal, recovery) = Journal::open(disk.clone()).expect("an empty disk opens");
+        assert_eq!(recovery.last_seq, 0);
+        let engine = Engine::new(Library::default(), rng.next_u64(), clock.now());
+        let mut simulation = Self {
+            rng,
+            clock,
+            network,
+            engine,
+            disk,
+            journal: Some(journal),
+            checkpoint: Library::default(),
+            checkpoint_seq: 0,
+            pending: Vec::new(),
+            report: Report { seed, ..Report::default() },
+        };
+        // First launch subscribes to the built-in sources, as the app does.
+        for kind in SourceKind::builtins() {
+            simulation.command(Command::AddSource(kind)).expect("built-ins are distinct");
+        }
+        simulation
+    }
+
+    fn now(&self) -> Timestamp {
+        self.clock.now()
+    }
+
+    fn journal(&mut self) -> &mut Journal<SimDisk> {
+        self.journal.as_mut().expect("the journal is open between crashes")
+    }
+
+    fn step(&mut self) {
+        let advance = if self.rng.chance(5) {
+            self.rng.range(10 * MINUTE..3 * HOUR)
+        } else {
+            self.rng.range(SECOND..2 * MINUTE)
+        };
+        self.clock.advance(advance);
+        self.pump();
+        if self.rng.chance(30) {
+            self.user_action();
+            self.report.actions += 1;
+        }
+        if self.rng.chance(1) {
+            self.crash_and_recover();
+        }
+        self.check();
+    }
+
+    fn pump(&mut self) {
+        let now = self.now();
+        let ops = self.engine.pump(&mut self.network, now);
+        self.persist(&ops);
+    }
+
+    /// Journals ops the engine applied, tracking what is known durable.
+    fn persist(&mut self, ops: &[Op]) {
+        for batch in ops.chunks(JOURNAL_BATCH_MAX) {
+            self.report.ops += u64::try_from(batch.len()).unwrap_or(0);
+            self.pending.extend_from_slice(batch);
+            // A failed append is not lost: it becomes durable with the next
+            // successful one. Recovery checks hold either way.
+            let _ = self.journal().append(batch);
+            let durable = self.journal().durable_seq();
+            let newly_durable = usize::try_from(durable - self.checkpoint_seq).unwrap_or(0);
+            for op in self.pending.drain(..newly_durable) {
+                self.checkpoint.apply(&op).expect("durable ops apply to the checkpoint");
+            }
+            self.checkpoint_seq = durable;
+        }
+    }
+
+    fn command(&mut self, command: Command) -> Result<(), OpError> {
+        let now = self.now();
+        let ops = self.engine.command(command, now)?;
+        self.persist(&ops);
+        Ok(())
+    }
+
+    fn user_action(&mut self) {
+        match self.rng.range(0..100) {
+            0..30 => self.add_from_input(),
+            30..36 => self.import_opml(),
+            36..40 => self.remove_source(),
+            40..70 => self.toggle_read(),
+            70..80 => self.toggle_star(),
+            80..85 => self.mark_all_read(),
+            _ => self.refresh(),
+        }
+    }
+
+    fn add_from_input(&mut self) {
+        let input = random_input(&mut self.rng);
+        match parse_input(&input) {
+            Ok(SourceInput::Source(kind)) => {
+                assert_round_trips(&kind);
+                let duplicate = self.engine.library().find_source(&kind).is_some();
+                let full = self.engine.library().source_count() >= SOURCES_MAX;
+                match self.command(Command::AddSource(kind)) {
+                    Ok(()) => assert!(!duplicate && !full),
+                    Err(OpError::DuplicateSource(_)) => assert!(duplicate),
+                    Err(OpError::TooManySources) => assert!(full),
+                    Err(error) => panic!("unexpected rejection of {input:?}: {error}"),
+                }
+            }
+            Ok(SourceInput::Opml { .. }) => self.import_opml(),
+            Err(_) => {}
+        }
+    }
+
+    fn import_opml(&mut self) {
+        let document = random_opml(&mut self.rng);
+        let Ok(import) = opml::parse(document.as_bytes()) else { return };
+        assert!(import.sources.len() <= SOURCES_MAX);
+        let before = self.engine.library().source_count();
+        match self.command(Command::Import(import.sources)) {
+            Ok(()) => assert!(self.engine.library().source_count() > before),
+            Err(OpError::NoChange | OpError::TooManySources) => {
+                assert_eq!(self.engine.library().source_count(), before);
+            }
+            Err(error) => panic!("unexpected import rejection: {error}"),
+        }
+    }
+
+    fn remove_source(&mut self) {
+        let Some(source) = self.random_source() else { return };
+        self.command(Command::RemoveSource(source)).expect("existing sources can be removed");
+        assert!(self.engine.library().source(source).is_none());
+        assert!(self.engine.library().entries().all(|entry| entry.source != source));
+    }
+
+    fn toggle_read(&mut self) {
+        let Some(entry) = self.random_entry() else { return };
+        let read = !self.engine.library().entry(entry).expect("picked from library").read;
+        let unread_before = self.engine.library().unread_total();
+        self.command(Command::SetRead(entry, read)).expect("toggling always changes state");
+        let unread_after = self.engine.library().unread_total();
+        assert_eq!(unread_after + u32::from(read), unread_before + u32::from(!read));
+        // Setting the same state again is a no-op that journals nothing.
+        let seq = self.journal().last_seq();
+        assert_eq!(self.command(Command::SetRead(entry, read)), Err(OpError::NoChange));
+        assert_eq!(self.journal().last_seq(), seq);
+    }
+
+    fn toggle_star(&mut self) {
+        let Some(entry) = self.random_entry() else { return };
+        let starred = !self.engine.library().entry(entry).expect("picked from library").starred;
+        self.command(Command::SetStarred(entry, starred)).expect("toggling always changes state");
+    }
+
+    fn mark_all_read(&mut self) {
+        let scope = if self.rng.chance(50) { self.random_source() } else { None };
+        let had_unread = match scope {
+            Some(id) => self.engine.library().source(id).is_some_and(|source| source.unread > 0),
+            None => self.engine.library().unread_total() > 0,
+        };
+        let result = self.command(Command::MarkAllRead(scope));
+        assert_eq!(result.is_ok(), had_unread);
+        let unread_left = match scope {
+            Some(id) => self.engine.library().source(id).map_or(0, |source| source.unread),
+            None => self.engine.library().unread_total(),
+        };
+        assert_eq!(unread_left, 0);
+    }
+
+    fn refresh(&mut self) {
+        let scope = if self.rng.chance(50) { self.random_source() } else { None };
+        self.command(Command::Refresh(scope)).expect("refreshing existing sources succeeds");
+    }
+
+    fn random_source(&mut self) -> Option<SourceId> {
+        let ids: Vec<SourceId> = self.engine.library().sources().map(|source| source.id).collect();
+        (!ids.is_empty()).then(|| *self.rng.pick(&ids))
+    }
+
+    fn random_entry(&mut self) -> Option<EntryId> {
+        let view = match self.rng.range(0..4) {
+            0 => View::All,
+            1 => View::Unread,
+            2 => View::Starred,
+            _ => View::Source(self.random_source()?),
+        };
+        let entries = self.engine.library().entries_in(view);
+        (!entries.is_empty()).then(|| *self.rng.pick(&entries))
+    }
+
+    /// Kills the process at an arbitrary point and restarts it from disk.
+    fn crash_and_recover(&mut self) {
+        self.report.crashes += 1;
+        drop(self.journal.take());
+        self.disk.crash();
+        self.network.crash();
+
+        let mut attempts = 0;
+        let (journal, recovery) = loop {
+            attempts += 1;
+            match Journal::open(self.disk.clone()) {
+                Ok(opened) => break opened,
+                // Disk faults are transient; the app's next launch retries too.
+                Err(JournalError::Disk(error)) => {
+                    assert!(attempts < RECOVERY_ATTEMPTS_MAX, "recovery keeps failing: {error}");
+                }
+                Err(error) => panic!("a crash corrupted the library: {error}"),
+            }
+        };
+
+        // Recovery must land on a state between the last acknowledged op and
+        // the last appended one, and be exactly that state.
+        let recovered = recovery.last_seq;
+        let appended = self.checkpoint_seq + u64::try_from(self.pending.len()).unwrap_or(0);
+        assert!(
+            (self.checkpoint_seq..=appended).contains(&recovered),
+            "recovered op {recovered}, but ops {}..={appended} were possible",
+            self.checkpoint_seq
+        );
+        let replayed = usize::try_from(recovered - self.checkpoint_seq).unwrap_or(0);
+        for op in self.pending.drain(..replayed) {
+            self.checkpoint.apply(&op).expect("replayed ops apply");
+        }
+        assert!(journal.replica() == &self.checkpoint, "recovered library differs from history");
+
+        self.pending.clear();
+        self.checkpoint_seq = recovered;
+        self.report.torn_bytes += recovery.torn_bytes;
+        let library = journal.replica().clone();
+        self.journal = Some(journal);
+        self.engine = Engine::new(library, self.rng.next_u64(), self.now());
+    }
+
+    /// No more faults: every source must catch up.
+    fn quiesce(&mut self) {
+        self.network.web_mut().set_faults(false);
+        self.disk.set_faults(HEALTHY_DISK);
+        let quiet_start = self.now();
+        for _ in 0..QUIET_STEPS {
+            self.clock.advance(MINUTE);
+            self.pump();
+            self.check();
+        }
+        let library = self.engine.library();
+        for source in library.sources() {
+            let shadowed = discovered_feed(&source.kind)
+                .and_then(|kind| library.find_source(&kind))
+                .is_some_and(|other| other != source.id);
+            if shadowed {
+                continue; // Its page links to a feed another source already follows.
+            }
+            assert!(
+                source.last_success.is_some_and(|at| at >= quiet_start),
+                "source {:?} ({}) never recovered: {:?}",
+                source.id,
+                source.kind.feed_url(),
+                source.last_failure
+            );
+        }
+        assert_eq!(self.journal().durable_seq(), self.journal().last_seq());
+    }
+
+    fn check(&mut self) {
+        let library = self.engine.library();
+        library.assert_invariants();
+        let replica = self.journal.as_ref().expect("journal open").replica();
+        assert!(library == replica, "live library and journal replica diverged");
+        assert_eq!(self.network.inflight(), self.engine.fetches_inflight());
+
+        let all = library.entries_in(View::All);
+        assert_eq!(all.len(), library.entry_count());
+        assert_eq!(
+            library.entries_in(View::Unread).len(),
+            usize::try_from(library.unread_total()).unwrap_or(0)
+        );
+        assert_eq!(library.entries_in(View::Starred).len(), library.starred_total());
+        let newest_first = all.windows(2).all(|pair| {
+            let first = library.entry(pair[0]).expect("listed");
+            let second = library.entry(pair[1]).expect("listed");
+            (first.published, first.id) > (second.published, second.id)
+        });
+        assert!(newest_first, "entries are not sorted newest first");
+        for source in library.sources() {
+            let count = library.entries_in(View::Source(source.id)).len();
+            assert!(count <= ENTRIES_PER_SOURCE_MAX);
+        }
+
+        self.report.max_entries = self.report.max_entries.max(library.entry_count());
+    }
+
+    fn finish(mut self) -> Report {
+        let library = self.engine.library();
+        self.report.sources = library.source_count();
+        self.report.entries = library.entry_count();
+        self.report.fetches = self.network.counts().0;
+        self.report.disk_bytes = self.disk.size();
+        let data = serde_json::to_vec(&library.to_data()).expect("libraries always serialise");
+        self.report.fingerprint = buffer_core::hash::fnv1a(&[&data]);
+        self.report
+    }
+}
+
+/// Text a user might type into the add-source bar, good and bad.
+fn random_input(rng: &mut Prng) -> String {
+    let n = rng.range(0..40);
+    match rng.range(0..22) {
+        0 => "hn".to_owned(),
+        1 => "HN best".to_owned(),
+        2 => "hacker news".to_owned(),
+        3 => "geohot".to_owned(),
+        4 => "Sam Altman".to_owned(),
+        5 => format!("substack writer{n}"),
+        6 => format!("writer{n}"),
+        7 => format!("@writer{n}"),
+        8 => format!("writer{n}.substack.com"),
+        9 => format!("https://writer{n}.substack.com/p/some-post"),
+        10 => format!("blog{n}.example/feed.xml"),
+        11 => format!("http://blog{n}.example/atom.xml#fragment"),
+        12 => format!("home{n}.example"),
+        13 => "https://news.ycombinator.com/best".to_owned(),
+        14 => "~/subscriptions.opml".to_owned(),
+        15 => format!("substack substack{n}.example"),
+        16 => "ftp://files.example/feed".to_owned(),
+        17 => "   ".to_owned(),
+        18 => "!!! not a feed ???".to_owned(),
+        19 => "x".repeat(3_000),
+        20 => "ünïcödé 🚀".to_owned(),
+        _ => format!("https://blog{n}.example/rss"),
+    }
+}
+
+/// An OPML document with good, bad, nested, and duplicate outlines.
+fn random_opml(rng: &mut Prng) -> String {
+    let mut body = String::new();
+    let count = if rng.chance(5) { 300 } else { rng.range(0..30) };
+    for index in 0..count {
+        let n = rng.range(0..60);
+        let outline = match rng.range(0..8) {
+            0 => format!(
+                "<outline text=\"w{n}\" type=\"rss\" xmlUrl=\"https://writer{n}.substack.com/feed\"/>"
+            ),
+            1 => format!("<outline xmlUrl=\"https://blog{n}.example/feed?a=1&amp;b=2\"/>"),
+            2 => "<outline text=\"no url\"/>".to_owned(),
+            3 => "<outline xmlUrl=\"not a url\"/>".to_owned(),
+            4 => format!(
+                "<outline text=\"folder\"><outline xmlUrl=\"https://nested{n}.example/feed\"/></outline>"
+            ),
+            5 => "<outline xmlUrl=\"https://hnrss.org/frontpage\"/>".to_owned(),
+            6 => format!("<outline XMLURL=\"https://upper{n}.example/feed\"/>"),
+            _ => format!("<outline xmlUrl=\"https://bulk{index}.example/feed\"/>"),
+        };
+        body.push_str(&outline);
+    }
+    let document =
+        format!("<?xml version=\"1.0\"?><opml version=\"2.0\"><head/><body>{body}</body></opml>");
+    if rng.chance(5) {
+        return document[..document.len() / 2].to_owned(); // Truncated file.
+    }
+    document
+}
+
+/// The feed a synthetic home page links to, after its redirect to `www.`
+/// (see `web::SimWeb::serve`).
+fn discovered_feed(kind: &SourceKind) -> Option<SourceKind> {
+    let SourceKind::Feed { url } = kind else { return None };
+    let url = url::Url::parse(url).ok()?;
+    let host = url.host_str()?;
+    (host.starts_with("home") && url.path() == "/")
+        .then(|| SourceKind::Feed { url: format!("https://www.{host}/feed.xml") })
+}
+
+/// What `parse_input` returns must survive being typed back in.
+fn assert_round_trips(kind: &SourceKind) {
+    let url = kind.feed_url();
+    let parsed = url::Url::parse(&url).expect("feed URLs are absolute");
+    assert!(matches!(parsed.scheme(), "http" | "https"));
+    let custom_domain_substack =
+        matches!(kind, SourceKind::Substack { host } if !host.ends_with(".substack.com"));
+    if !custom_domain_substack {
+        assert_eq!(
+            parse_input(&url),
+            Ok(SourceInput::Source(kind.clone())),
+            "{url} does not round-trip"
+        );
+    }
+}

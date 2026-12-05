@@ -1,0 +1,22 @@
+[package]
+name = "buffer-sim"
+description = "Deterministic simulation testing (DST) for the Buffer core."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[[bin]]
+name = "sim"
+path = "src/main.rs"
+
+[dependencies]
+buffer-core.workspace = true
+jiff = "1.0"
+serde_json.workspace = true
+url.workspace = true
+
+[lints]
+workspace = true
