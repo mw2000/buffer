@@ -3,18 +3,20 @@
 A fast, keyboard-first RSS reader for the desktop, written in Rust on
 [GPUI](https://www.gpui.rs) (the UI framework behind Zed).
 
-- **Built for one reader's diet.** Hacker News, geohot's blog, and Sam
-  Altman's blog are built in. Substack publications are one shortcut away (`ctrl-n`):
-  type a name (`stratechery`), a URL, or a custom domain, or import an OPML
-  file of your subscriptions.
+- **Your subscriptions, nobody else's.** Buffer starts empty and offers
+  two ways in: Add Feed (`ctrl-n`), which takes a feed or site address and
+  finds the feed, or Import Subscriptions, which reads an OPML file from any
+  other reader. Folders, names, and order are yours.
 - **Smooth.** Network, parsing, HTML conversion, and `fsync` all happen off
   the UI thread. The UI thread only merges finished data and renders
   virtualized lists.
 - **Looks and works like NetNewsWire.** Three panes: Smart Feeds (Today,
-  All Unread, Starred) and collapsible folders (Hacker News, Blogs,
-  Substack) with favicons and unread counts; a timeline of NetNewsWire-style
+  All Unread, Starred), then your feeds and collapsible folders with
+  favicons and unread counts; a timeline of NetNewsWire-style
   cells; and an article view with NetNewsWire's header, typography, and
-  inline images. NetNewsWire's single-key shortcuts, light and dark themes.
+  inline images. NetNewsWire's single-key shortcuts, context menus, sheets,
+  drag-and-drop between folders, and light and dark themes. Where
+  NetNewsWire has no such feature, neither does Buffer.
 - **A clean reading view.** Articles are converted once into a small
   structured model (headings, paragraphs, quotes, lists, code, links,
   images). No web view, no scripts, no trackers.
@@ -68,26 +70,38 @@ NetNewsWire's shortcuts, with a few extras where they do not clash.
 | `1` `2` `3`               | Today / All Unread / Starred                            |
 | `ctrl-n`                  | add a feed (see below)                                  |
 | `R`, `ctrl-r`             | refresh all                                             |
-| `delete` twice            | unsubscribe from the selected feed                      |
+| `ctrl-shift-n`            | new folder                                              |
+| `delete`                  | delete the selected feed or folder (asks first)         |
 | `ctrl-q`                  | quit                                                    |
 
-### Adding sources
+### Managing feeds
 
-Press `a` and type any of:
+**Add Feed** (`ctrl-n`, or the + button) asks for an address, an optional
+name, and a folder (Tab moves between them; Return adds; Escape cancels).
+It accepts:
 
 | Input                                    | Becomes                                   |
 |------------------------------------------|-------------------------------------------|
+| `https://example.com/feed.xml`           | that RSS, Atom, or JSON feed              |
+| `jvns.ca`                                | a site: its feed is found from the page   |
 | `stratechery`, `@stratechery`            | Substack `stratechery.substack.com`       |
-| `substack noahpinion.blog`               | Substack on a custom domain               |
-| `astralcodexten.com`                     | a site: its feed is discovered from the page, and Substacks are recognised by their feed |
-| `hn`, `hn best`                          | Hacker News front page / best             |
-| `geohot`, `sama`                         | the built-in blogs                        |
-| `https://example.com/feed.xml`           | any RSS, Atom, or JSON feed               |
-| `~/Downloads/subscriptions.opml`         | imports every feed in the OPML file       |
+| `substack noahpinion.blog`               | a Substack on its own domain              |
 
-Sources are grouped in the sidebar folders Hacker News, Blogs, and Substack.
-Hacker News items show the linked site, points, and comment counts, and `c`
-opens the discussion.
+The sheet stays open while it finds the feed, and says why if there is
+none (“Can’t add a feed because no feed was found.”) or it is already
+followed. Hacker News feeds (from hnrss.org or news.ycombinator.com) show
+points, comment counts, and the linked site, and `c` opens the discussion.
+
+Right-click a feed, folder, smart feed, or article for NetNewsWire's
+context menu: Mark All as Read, Open Home Page, Copy Feed URL, Rename…,
+Delete…; for articles Mark as Read/Starred, Mark Above/Below as Read, Open
+in Browser, and so on. Drag a feed onto a folder to move it, or onto the
+Feeds heading to move it to the top level. Deleting a feed or folder asks
+first; deleting a folder deletes its feeds, as in NetNewsWire.
+
+**Import and Export Subscriptions** are in the + menu and use the system
+file picker (on Linux, the XDG desktop portal). Folders in the OPML file
+become folders; nested folders are flattened into the outermost one.
 
 ## Architecture
 
@@ -197,8 +211,11 @@ oversized bodies, pages that redirect and link to their feed, posts that are
 edited, re-dated, duplicated, untitled, deeply nested, or huge), which
 requests fail or time out, which disk writes tear, when the process
 crashes, and what the user does (types good and bad input into the
-add-source bar, imports OPML, toggles read and star, marks whole timelines
-or the part below a selection read, removes sources, refreshes). Each line ends with a fingerprint of the final library; the same
+Add Feed sheet, imports nested OPML, exports and re-imports it, creates,
+renames, and deletes folders, renames and moves feeds, toggles read and
+star, marks whole timelines or the part below a selection read, removes
+feeds, refreshes). Every run starts from an empty library, as a fresh
+install does. Each line ends with a fingerprint of the final library; the same
 seed always prints the same line. A failure prints the command that
 reproduces it, and the exit status is non-zero.
 
@@ -207,8 +224,11 @@ After every step the simulator checks:
 - the library's structural invariants and limits;
 - the live library equals the journal's replica;
 - views agree with counts (unread, starred, per source and folder) and are
-  sorted; Today is exactly the last 24 hours of All; every entry is in
-  exactly one folder;
+  sorted; Today is exactly the last 24 hours of All; folders and the top
+  level partition the entries; no feed is in a deleted folder; folder names
+  are unique ignoring case; untitled posts are titled by their text;
+- exported OPML reads back as the same feeds in the same folders, and
+  importing it again changes nothing;
 - marking a timeline read marks exactly its unread entries, journaling
   nothing when nothing changes;
 - requests in flight agree between engine and network, within the limit.
