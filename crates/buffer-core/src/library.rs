@@ -1,4 +1,4 @@
-//! The library: sources, entries, and read/star state.
+//! The library: folders, sources, entries, and read/star state.
 //!
 //! The library changes only through [`Library::apply`], one [`Op`] at a time.
 //! Ops are deterministic: applying the same sequence to an empty library
@@ -14,16 +14,29 @@ use serde::{Deserialize, Serialize};
 use crate::article::Article;
 use crate::ingest::{FetchedEntry, FetchedFeed, HnMeta};
 use crate::limits::{
-    ENTRIES_MAX, ENTRIES_PER_SOURCE_MAX, ERROR_BYTES_MAX, FEED_ITEMS_MAX, SOURCES_MAX,
+    ENTRIES_MAX, ENTRIES_PER_SOURCE_MAX, ERROR_BYTES_MAX, FEED_ITEMS_MAX, FOLDERS_MAX, SOURCES_MAX,
     TITLE_BYTES_MAX,
 };
-use crate::source::{SourceGroup, SourceKind};
+use crate::source::SourceKind;
 use crate::text::clean_line;
 use crate::time::Timestamp;
 
 /// Identifies a source for the lifetime of the library. Never reused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct SourceId(pub u32);
+
+/// Identifies a folder for the lifetime of the library. Never reused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct FolderId(pub u32);
+
+/// A folder of sources. Folders do not nest.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Folder {
+    /// Stable identity.
+    pub id: FolderId,
+    /// Display name: non-empty, unique ignoring case, one line.
+    pub name: String,
+}
 
 /// Identifies an entry for the lifetime of the library. Never reused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -36,8 +49,12 @@ pub struct Source {
     pub id: SourceId,
     /// What the source is and where to fetch it.
     pub kind: SourceKind,
-    /// Display name.
+    /// The feed's own title, or a name derived from its URL.
     pub title: String,
+    /// The name the user gave it, shown instead of `title`.
+    pub custom_name: Option<String>,
+    /// The folder it is in, or `None` at the top level.
+    pub folder: Option<FolderId>,
     /// The website the feed belongs to.
     pub site_url: Option<String>,
     /// When the user added it.
@@ -49,6 +66,14 @@ pub struct Source {
     /// Number of unread entries. Derived; rebuilt on load.
     #[serde(skip)]
     pub unread: u32,
+}
+
+impl Source {
+    /// The name to show: the user's, else the feed's.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        self.custom_name.as_deref().unwrap_or(&self.title)
+    }
 }
 
 /// A failed fetch, for display.
@@ -102,11 +127,46 @@ pub enum Op {
         kind: SourceKind,
         /// When.
         at: Timestamp,
+        /// The folder to put it in, or `None` for the top level.
+        folder: Option<FolderId>,
+        /// A name chosen by the user, if any.
+        name: Option<String>,
     },
     /// Unsubscribe, deleting the source's entries.
     RemoveSource {
         /// Which source.
         source: SourceId,
+    },
+    /// Give a source a name of the user's, or `None` to use the feed's title.
+    RenameSource {
+        /// Which source.
+        source: SourceId,
+        /// The new name.
+        name: Option<String>,
+    },
+    /// Move a source into a folder, or to the top level.
+    MoveSource {
+        /// Which source.
+        source: SourceId,
+        /// Its new folder.
+        folder: Option<FolderId>,
+    },
+    /// Create an empty folder; it gets the next [`FolderId`].
+    AddFolder {
+        /// Its name.
+        name: String,
+    },
+    /// Rename a folder.
+    RenameFolder {
+        /// Which folder.
+        folder: FolderId,
+        /// The new name.
+        name: String,
+    },
+    /// Delete a folder and every source in it, as `NetNewsWire` does.
+    RemoveFolder {
+        /// Which folder.
+        folder: FolderId,
     },
     /// Point a source at a different feed (discovered or reclassified).
     Relocate {
@@ -169,6 +229,18 @@ pub enum OpError {
     /// The source does not exist (it may have been removed).
     #[error("unknown source")]
     UnknownSource,
+    /// The library already has [`FOLDERS_MAX`] folders.
+    #[error("you can have at most {FOLDERS_MAX} folders")]
+    TooManyFolders,
+    /// Another folder already has this name.
+    #[error("there is already a folder named “{0}”")]
+    DuplicateFolder(String),
+    /// A folder name must contain something visible.
+    #[error("a folder needs a name")]
+    EmptyName,
+    /// The folder does not exist (it may have been deleted).
+    #[error("unknown folder")]
+    UnknownFolder,
     /// The entry does not exist (it may have been pruned).
     #[error("unknown entry")]
     UnknownEntry,
@@ -191,8 +263,8 @@ pub enum View {
     Starred,
     /// Entries published within [`TODAY_WINDOW`] of now.
     Today,
-    /// Entries of every source in one sidebar folder.
-    Group(SourceGroup),
+    /// Entries of every source in one folder.
+    Folder(FolderId),
     /// One source's entries.
     Source(SourceId),
 }
@@ -200,8 +272,10 @@ pub enum View {
 /// All reader state that persists.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Library {
+    next_folder_id: u32,
     next_source_id: u32,
     next_entry_id: u64,
+    folders: BTreeMap<FolderId, Folder>,
     sources: BTreeMap<SourceId, Source>,
     entries: BTreeMap<EntryId, Entry>,
     /// Per source, guid to entry. Derived; rebuilt on load.
@@ -211,8 +285,10 @@ pub struct Library {
 /// The serialised form of a [`Library`], without derived indexes.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct LibraryData {
+    next_folder_id: u32,
     next_source_id: u32,
     next_entry_id: u64,
+    folders: Vec<Folder>,
     sources: Vec<Source>,
     entries: Vec<Entry>,
 }
@@ -225,8 +301,15 @@ impl Library {
     /// Returns why the op was rejected.
     pub fn apply(&mut self, op: &Op) -> Result<(), OpError> {
         let result = match op {
-            Op::AddSource { kind, at } => self.add_source(kind, *at),
+            Op::AddSource { kind, at, folder, name } => {
+                self.add_source(kind, *at, *folder, name.as_deref())
+            }
             Op::RemoveSource { source } => self.remove_source(*source),
+            Op::RenameSource { source, name } => self.rename_source(*source, name.as_deref()),
+            Op::MoveSource { source, folder } => self.move_source(*source, *folder),
+            Op::AddFolder { name } => self.add_folder(name),
+            Op::RenameFolder { folder, name } => self.rename_folder(*folder, name),
+            Op::RemoveFolder { folder } => self.remove_folder(*folder),
             Op::Relocate { source, kind } => self.relocate(*source, kind),
             Op::FetchSucceeded { source, at, feed, unchanged } => {
                 self.fetch_succeeded(*source, *at, feed, unchanged)
@@ -240,6 +323,32 @@ impl Library {
             self.assert_invariants();
         }
         result
+    }
+
+    /// The folder with this id.
+    #[must_use]
+    pub fn folder(&self, id: FolderId) -> Option<&Folder> {
+        self.folders.get(&id)
+    }
+
+    /// All folders, by id.
+    pub fn folders(&self) -> impl Iterator<Item = &Folder> {
+        self.folders.values()
+    }
+
+    /// The folder named `name`, ignoring case.
+    #[must_use]
+    pub fn find_folder(&self, name: &str) -> Option<FolderId> {
+        let name = clean_name(name);
+        self.folders
+            .values()
+            .find(|folder| folder.name.to_lowercase() == name.to_lowercase())
+            .map(|folder| folder.id)
+    }
+
+    /// The sources in a folder, or at the top level for `None`.
+    pub fn sources_in(&self, folder: Option<FolderId>) -> impl Iterator<Item = &Source> {
+        self.sources.values().filter(move |source| source.folder == folder)
     }
 
     /// The source with this id.
@@ -312,10 +421,10 @@ impl Library {
             View::Unread => self.entries.values().filter(|entry| !entry.read).collect(),
             View::Starred => self.entries.values().filter(|entry| entry.starred).collect(),
             View::Today => self.entries.values().filter(|entry| entry.published >= today).collect(),
-            View::Group(group) => self
+            View::Folder(folder) => self
                 .entries
                 .values()
-                .filter(|entry| self.sources[&entry.source].kind.group() == group)
+                .filter(|entry| self.sources[&entry.source].folder == Some(folder))
                 .collect(),
         };
         entries.sort_unstable_by_key(|entry| (Reverse(entry.published), Reverse(entry.id)));
@@ -328,12 +437,7 @@ impl Library {
         match view {
             View::All | View::Unread => self.unread_total(),
             View::Source(id) => self.sources.get(&id).map_or(0, |source| source.unread),
-            View::Group(group) => self
-                .sources
-                .values()
-                .filter(|source| source.kind.group() == group)
-                .map(|source| source.unread)
-                .sum(),
+            View::Folder(folder) => self.sources_in(Some(folder)).map(|source| source.unread).sum(),
             View::Starred | View::Today => {
                 let listed = self.entries_in(view, now);
                 let unread =
@@ -368,9 +472,18 @@ impl Library {
         (feed, unchanged)
     }
 
-    fn add_source(&mut self, kind: &SourceKind, at: Timestamp) -> Result<(), OpError> {
+    fn add_source(
+        &mut self,
+        kind: &SourceKind,
+        at: Timestamp,
+        folder: Option<FolderId>,
+        name: Option<&str>,
+    ) -> Result<(), OpError> {
         if self.sources.len() >= SOURCES_MAX {
             return Err(OpError::TooManySources);
+        }
+        if folder.is_some_and(|folder| !self.folders.contains_key(&folder)) {
+            return Err(OpError::UnknownFolder);
         }
         if self.find_source(kind).is_some() {
             return Err(OpError::DuplicateSource(kind.default_title()));
@@ -381,6 +494,8 @@ impl Library {
             id,
             kind: kind.clone(),
             title: clean_line(&kind.default_title(), TITLE_BYTES_MAX),
+            custom_name: name.map(clean_name).filter(|name| !name.is_empty()),
+            folder,
             site_url: None,
             added_at: at,
             last_success: None,
@@ -401,6 +516,71 @@ impl Library {
         Ok(())
     }
 
+    fn rename_source(&mut self, id: SourceId, name: Option<&str>) -> Result<(), OpError> {
+        let source = self.sources.get_mut(&id).ok_or(OpError::UnknownSource)?;
+        // An empty name, or the feed's own, means "use the feed's title".
+        let name = name.map(clean_name).filter(|name| !name.is_empty() && *name != source.title);
+        if source.custom_name == name {
+            return Err(OpError::NoChange);
+        }
+        source.custom_name = name;
+        Ok(())
+    }
+
+    fn move_source(&mut self, id: SourceId, folder: Option<FolderId>) -> Result<(), OpError> {
+        if folder.is_some_and(|folder| !self.folders.contains_key(&folder)) {
+            return Err(OpError::UnknownFolder);
+        }
+        let source = self.sources.get_mut(&id).ok_or(OpError::UnknownSource)?;
+        if source.folder == folder {
+            return Err(OpError::NoChange);
+        }
+        source.folder = folder;
+        Ok(())
+    }
+
+    fn add_folder(&mut self, name: &str) -> Result<(), OpError> {
+        if self.folders.len() >= FOLDERS_MAX {
+            return Err(OpError::TooManyFolders);
+        }
+        let name = self.checked_folder_name(name, None)?;
+        let id = FolderId(self.next_folder_id);
+        self.next_folder_id += 1;
+        self.folders.insert(id, Folder { id, name });
+        Ok(())
+    }
+
+    fn rename_folder(&mut self, id: FolderId, name: &str) -> Result<(), OpError> {
+        let current = self.folders.get(&id).ok_or(OpError::UnknownFolder)?;
+        if current.name == clean_name(name) {
+            return Err(OpError::NoChange);
+        }
+        let name = self.checked_folder_name(name, Some(id))?;
+        self.folders.get_mut(&id).ok_or(OpError::UnknownFolder)?.name = name;
+        Ok(())
+    }
+
+    /// Cleans a folder name and checks it is usable for folder `id`.
+    fn checked_folder_name(&self, name: &str, id: Option<FolderId>) -> Result<String, OpError> {
+        let name = clean_name(name);
+        if name.is_empty() {
+            return Err(OpError::EmptyName);
+        }
+        match self.find_folder(&name) {
+            Some(other) if Some(other) != id => Err(OpError::DuplicateFolder(name)),
+            _ => Ok(name),
+        }
+    }
+
+    fn remove_folder(&mut self, id: FolderId) -> Result<(), OpError> {
+        self.folders.remove(&id).ok_or(OpError::UnknownFolder)?;
+        let inside: Vec<SourceId> = self.sources_in(Some(id)).map(|source| source.id).collect();
+        for source in inside {
+            self.remove_source(source).expect("listed sources exist");
+        }
+        Ok(())
+    }
+
     fn relocate(&mut self, id: SourceId, kind: &SourceKind) -> Result<(), OpError> {
         let current = self.sources.get(&id).ok_or(OpError::UnknownSource)?;
         if current.kind == *kind {
@@ -411,9 +591,6 @@ impl Library {
         }
         let source = self.sources.get_mut(&id).ok_or(OpError::UnknownSource)?;
         source.kind = kind.clone();
-        if let Some(title) = kind.fixed_title() {
-            title.clone_into(&mut source.title);
-        }
         Ok(())
     }
 
@@ -428,9 +605,7 @@ impl Library {
         let source = self.sources.get_mut(&id).ok_or(OpError::UnknownSource)?;
         source.last_success = Some(at);
         source.last_failure = None;
-        if let Some(title) = source.kind.fixed_title() {
-            title.clone_into(&mut source.title);
-        } else if let Some(title) = &feed.title {
+        if let Some(title) = &feed.title {
             source.title = clean_line(title, TITLE_BYTES_MAX);
         }
         if feed.site_url.is_some() {
@@ -580,6 +755,16 @@ impl Library {
     pub fn assert_invariants(&self) {
         assert!(self.sources.len() <= SOURCES_MAX);
         assert!(self.entries.len() <= ENTRIES_MAX);
+        assert!(self.folders.len() <= FOLDERS_MAX);
+        let mut names = BTreeMap::new();
+        for (id, folder) in &self.folders {
+            assert_eq!(*id, folder.id);
+            assert!(id.0 < self.next_folder_id);
+            assert!(!folder.name.is_empty() && folder.name.len() <= TITLE_BYTES_MAX);
+            assert_eq!(folder.name, clean_name(&folder.name), "folder names are clean");
+            let duplicate = names.insert(folder.name.to_lowercase(), *id);
+            assert!(duplicate.is_none(), "two folders are named {:?}", folder.name);
+        }
         assert_eq!(self.guids.len(), self.sources.len(), "guid index has one map per source");
 
         let mut unread: BTreeMap<SourceId, u32> = BTreeMap::new();
@@ -588,6 +773,12 @@ impl Library {
             assert_eq!(*id, source.id);
             assert!(id.0 < self.next_source_id);
             assert!(source.title.len() <= TITLE_BYTES_MAX);
+            if let Some(name) = &source.custom_name {
+                assert!(!name.is_empty() && name.len() <= TITLE_BYTES_MAX);
+            }
+            if let Some(folder) = source.folder {
+                assert!(self.folders.contains_key(&folder), "source {id:?} is in a deleted folder");
+            }
             let guids = self.guids.get(id).expect("every source has a guid index");
             assert!(guids.len() <= ENTRIES_PER_SOURCE_MAX, "source {id:?} exceeds its entry limit");
             indexed += guids.len();
@@ -628,8 +819,10 @@ impl Library {
     #[must_use]
     pub fn to_data(&self) -> LibraryData {
         LibraryData {
+            next_folder_id: self.next_folder_id,
             next_source_id: self.next_source_id,
             next_entry_id: self.next_entry_id,
+            folders: self.folders.values().cloned().collect(),
             sources: self.sources.values().cloned().collect(),
             entries: self.entries.values().cloned().collect(),
         }
@@ -645,20 +838,34 @@ impl Library {
     /// Describes the first inconsistency found.
     pub fn from_data(data: LibraryData) -> Result<Self, String> {
         let mut library = Self {
+            next_folder_id: data.next_folder_id,
             next_source_id: data.next_source_id,
             next_entry_id: data.next_entry_id,
+            folders: BTreeMap::new(),
             sources: BTreeMap::new(),
             entries: BTreeMap::new(),
             guids: BTreeMap::new(),
         };
-        if data.sources.len() > SOURCES_MAX || data.entries.len() > ENTRIES_MAX {
+        if data.sources.len() > SOURCES_MAX
+            || data.entries.len() > ENTRIES_MAX
+            || data.folders.len() > FOLDERS_MAX
+        {
             return Err("snapshot exceeds library limits".to_owned());
+        }
+        for folder in data.folders {
+            if folder.id.0 >= library.next_folder_id || library.folders.contains_key(&folder.id) {
+                return Err(format!("snapshot has an invalid folder id {:?}", folder.id));
+            }
+            library.folders.insert(folder.id, folder);
         }
         for mut source in data.sources {
             if source.id.0 >= library.next_source_id || library.sources.contains_key(&source.id) {
                 return Err(format!("snapshot has an invalid source id {:?}", source.id));
             }
             source.unread = 0;
+            if source.folder.is_some_and(|folder| !library.folders.contains_key(&folder)) {
+                return Err(format!("snapshot source {:?} is in a missing folder", source.id));
+            }
             library.guids.insert(source.id, BTreeMap::new());
             library.sources.insert(source.id, source);
         }
@@ -696,4 +903,10 @@ fn substack_kind(feed_url: &str) -> Option<SourceKind> {
 
 fn window_millis() -> u64 {
     u64::try_from(TODAY_WINDOW.as_millis()).expect("a day fits in u64 milliseconds")
+}
+
+/// A user-typed name as stored: one line, trimmed, bounded.
+#[must_use]
+pub fn clean_name(name: &str) -> String {
+    clean_line(name, TITLE_BYTES_MAX)
 }

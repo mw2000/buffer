@@ -117,3 +117,11 @@ pub const IMAGE_BYTES_MAX: usize = 4 * 1024 * 1024;
 /// Maximum number of images shown inline in one article; later ones are
 /// shown as links. Bounds the per-article image cache.
 pub const ARTICLE_IMAGES_MAX: usize = 32;
+
+/// Maximum number of folders in the library. Folders hold feeds and do not
+/// nest, as in `NetNewsWire`.
+pub const FOLDERS_MAX: usize = 64;
+
+/// Maximum outline nesting read from an OPML document. Feeds nested deeper
+/// are still imported, into their outermost folder.
+pub const OPML_DEPTH_MAX: usize = 16;

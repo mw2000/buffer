@@ -149,8 +149,19 @@ fn without_empty_atom_text(body: &[u8]) -> Option<Vec<u8>> {
     empty.is_match(body).then(|| empty.replace_all(body, &b""[..]).into_owned())
 }
 
+/// How much of an untitled post's text stands in for its title.
+const UNTITLED_BYTES_MAX: usize = 120;
+
+/// The first words of `text` that fit in `max_bytes`, with an ellipsis if
+/// any were cut.
+fn words_up_to(text: &str, max_bytes: usize) -> String {
+    let line = clean_line(text, max_bytes);
+    let whole = clean_line(text, usize::MAX);
+    if line.len() < whole.len() { format!("{line}…") } else { line }
+}
+
 fn convert_feed(kind: &SourceKind, feed: Feed, base: Option<&Url>) -> FetchedFeed {
-    let is_hn = matches!(kind, SourceKind::HackerNews(_));
+    let is_hn = matches!(kind, SourceKind::HackerNews { .. });
     let mut seen = BTreeSet::new();
     let mut entries = Vec::with_capacity(feed.entries.len().min(FEED_ITEMS_MAX));
     for entry in feed.entries.into_iter().take(FEED_ITEMS_MAX) {
@@ -189,11 +200,14 @@ fn convert_entry(entry: Entry, base: Option<&Url>, is_hn: bool) -> FetchedEntry 
     }
 
     let title = entry.title.map(|title| plain_text(&title)).unwrap_or_default();
-    let summary = article.first_text().map(|text| clean_line(text, SUMMARY_BYTES_MAX));
-    let title = if title.is_empty() {
-        summary.clone().map_or_else(|| "Untitled".to_owned(), |text| clean_line(&text, 80))
-    } else {
+    let mut summary = article.first_text().map(|text| clean_line(text, SUMMARY_BYTES_MAX));
+    // A post without a real title (none, or only punctuation such as "-")
+    // is titled with the start of its text, as NetNewsWire shows it.
+    let title = if title.chars().any(char::is_alphanumeric) {
         title
+    } else {
+        let text = summary.take().map(|text| words_up_to(&text, UNTITLED_BYTES_MAX));
+        text.filter(|text| !text.is_empty()).unwrap_or_else(|| "Untitled".to_owned())
     };
     let published = entry
         .published

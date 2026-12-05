@@ -9,11 +9,13 @@ use core::fmt;
 
 use buffer_core::engine::{Command, Engine};
 use buffer_core::journal::{Journal, JournalError};
-use buffer_core::library::{EntryId, Library, Op, OpError, SourceId, View};
-use buffer_core::limits::{ENTRIES_PER_SOURCE_MAX, JOURNAL_BATCH_MAX, SOURCES_MAX};
+use buffer_core::library::{EntryId, FolderId, Library, Op, OpError, SourceId, View, clean_name};
+use buffer_core::limits::{
+    ENTRIES_PER_SOURCE_MAX, FOLDERS_MAX, JOURNAL_BATCH_MAX, SOURCES_MAX, TITLE_BYTES_MAX,
+};
 use buffer_core::opml;
 use buffer_core::prng::Prng;
-use buffer_core::source::{SourceGroup, SourceInput, SourceKind, parse_input};
+use buffer_core::source::{SourceKind, parse_input};
 use buffer_core::time::{Clock, Timestamp};
 
 use crate::disk::{DiskFaults, SimDisk};
@@ -118,7 +120,7 @@ impl Simulation {
         let (journal, recovery) = Journal::open(disk.clone()).expect("an empty disk opens");
         assert_eq!(recovery.last_seq, 0);
         let engine = Engine::new(Library::default(), rng.next_u64(), clock.now());
-        let mut simulation = Self {
+        let simulation = Self {
             rng,
             clock,
             network,
@@ -130,10 +132,9 @@ impl Simulation {
             pending: Vec::new(),
             report: Report { seed, ..Report::default() },
         };
-        // First launch subscribes to the built-in sources, as the app does.
-        for kind in SourceKind::builtins() {
-            simulation.command(Command::AddSource(kind)).expect("built-ins are distinct");
-        }
+        // First launch starts empty, as the app does: nothing to fetch.
+        assert_eq!(simulation.engine.library().source_count(), 0);
+        assert!(simulation.engine.next_wakeup().is_none());
         simulation
     }
 
@@ -195,10 +196,16 @@ impl Simulation {
 
     fn user_action(&mut self) {
         match self.rng.range(0..100) {
-            0..30 => self.add_from_input(),
-            30..36 => self.import_opml(),
-            36..40 => self.remove_source(),
-            40..70 => self.toggle_read(),
+            0..25 => self.add_from_input(),
+            25..30 => self.import_opml(),
+            30..32 => self.remove_source(),
+            32..36 => self.add_folder(),
+            36..38 => self.rename_folder(),
+            38..39 => self.remove_folder(),
+            39..42 => self.rename_source(),
+            42..46 => self.move_source(),
+            46..48 => self.export_opml(),
+            48..70 => self.toggle_read(),
             70..80 => self.toggle_star(),
             80..85 => self.mark_read(),
             _ => self.refresh(),
@@ -207,35 +214,88 @@ impl Simulation {
 
     fn add_from_input(&mut self) {
         let input = random_input(&mut self.rng);
-        match parse_input(&input) {
-            Ok(SourceInput::Source(kind)) => {
-                assert_round_trips(&kind);
-                let duplicate = self.engine.library().find_source(&kind).is_some();
-                let full = self.engine.library().source_count() >= SOURCES_MAX;
-                match self.command(Command::AddSource(kind)) {
-                    Ok(()) => assert!(!duplicate && !full),
-                    Err(OpError::DuplicateSource(_)) => assert!(duplicate),
-                    Err(OpError::TooManySources) => assert!(full),
-                    Err(error) => panic!("unexpected rejection of {input:?}: {error}"),
-                }
-            }
-            Ok(SourceInput::Opml { .. }) => self.import_opml(),
-            Err(_) => {}
+        let Ok(kind) = parse_input(&input) else { return };
+        assert_round_trips(&kind);
+        let folder = self.random_folder();
+        let name = self.rng.chance(20).then(|| random_name(&mut self.rng));
+        let library = self.engine.library();
+        let duplicate = library.find_source(&kind).is_some();
+        let full = library.source_count() >= SOURCES_MAX;
+        let command = Command::AddSource { kind: kind.clone(), folder, name: name.clone() };
+        match self.command(command) {
+            Ok(()) => assert!(!duplicate && !full),
+            Err(OpError::DuplicateSource(_)) => assert!(duplicate),
+            Err(OpError::TooManySources) => assert!(full),
+            Err(error) => panic!("unexpected rejection of {input:?}: {error}"),
         }
+        if duplicate || full {
+            return;
+        }
+        let library = self.engine.library();
+        let source = library.find_source(&kind).and_then(|id| library.source(id));
+        let source = source.expect("an added source is followed");
+        assert_eq!(source.folder, folder);
+        let name = name.map(|name| clean_name(&name)).filter(|name| !name.is_empty());
+        assert_eq!(source.custom_name, name);
     }
 
     fn import_opml(&mut self) {
         let document = random_opml(&mut self.rng);
         let Ok(import) = opml::parse(document.as_bytes()) else { return };
-        assert!(import.sources.len() <= SOURCES_MAX);
+        self.import(import);
+    }
+
+    fn import(&mut self, import: opml::OpmlImport) {
+        assert!(import.feeds.len() <= SOURCES_MAX);
         let before = self.engine.library().source_count();
-        match self.command(Command::Import(import.sources)) {
+        let feeds = import.feeds.clone();
+        match self.command(Command::Import(import.feeds)) {
             Ok(()) => assert!(self.engine.library().source_count() > before),
-            Err(OpError::NoChange | OpError::TooManySources) => {
+            Err(OpError::NoChange | OpError::TooManySources | OpError::TooManyFolders) => {
                 assert_eq!(self.engine.library().source_count(), before);
             }
             Err(error) => panic!("unexpected import rejection: {error}"),
         }
+        // Every listed feed is followed now, in its folder, unless it was
+        // followed before or a limit stopped the import.
+        let library = self.engine.library();
+        let limited =
+            library.source_count() == SOURCES_MAX || library.folders().count() == FOLDERS_MAX;
+        for feed in feeds {
+            let Some(source) = library.find_source(&feed.kind).and_then(|id| library.source(id))
+            else {
+                assert!(limited, "{} was not imported", feed.kind.feed_url());
+                continue;
+            };
+            if source.added_at == self.clock.now() && feed.folder.is_some() {
+                let folder = source.folder.and_then(|id| library.folder(id));
+                let expected = feed.folder.as_deref().map(str::to_lowercase);
+                assert_eq!(folder.map(|folder| folder.name.to_lowercase()), expected);
+            }
+        }
+    }
+
+    /// Exports the library and reads it back: the same feeds, in the same
+    /// folders. Importing it changes nothing.
+    fn export_opml(&mut self) {
+        let library = self.engine.library();
+        let document = opml::export(library);
+        if library.source_count() == 0 {
+            assert_eq!(opml::parse(document.as_bytes()), Err(opml::OpmlError::Empty));
+            return;
+        }
+        let import = opml::parse(document.as_bytes()).expect("exported OPML parses");
+        assert_eq!(import.skipped, 0);
+        assert_eq!(import.feeds.len(), library.source_count());
+        for feed in &import.feeds {
+            let id = library.find_source(&feed.kind).expect("exported feeds are followed");
+            let source = library.source(id).expect("found");
+            let folder = source.folder.and_then(|id| library.folder(id));
+            assert_eq!(feed.folder.as_deref(), folder.map(|folder| folder.name.as_str()));
+        }
+        let seq = self.journal().last_seq();
+        assert_eq!(self.command(Command::Import(import.feeds)), Err(OpError::NoChange));
+        assert_eq!(self.journal().last_seq(), seq);
     }
 
     fn remove_source(&mut self) {
@@ -243,6 +303,83 @@ impl Simulation {
         self.command(Command::RemoveSource(source)).expect("existing sources can be removed");
         assert!(self.engine.library().source(source).is_none());
         assert!(self.engine.library().entries().all(|entry| entry.source != source));
+    }
+
+    fn add_folder(&mut self) {
+        let name = random_name(&mut self.rng);
+        let library = self.engine.library();
+        let clean = clean_name(&name);
+        let taken = library.find_folder(&clean).is_some();
+        let full = library.folders().count() >= FOLDERS_MAX;
+        match self.command(Command::AddFolder(name.clone())) {
+            Ok(()) => assert!(!clean.is_empty() && !taken && !full),
+            Err(OpError::EmptyName) => assert_eq!(clean, ""),
+            Err(OpError::DuplicateFolder(_)) => assert!(taken),
+            Err(OpError::TooManyFolders) => assert!(full),
+            Err(error) => panic!("unexpected rejection of folder {name:?}: {error}"),
+        }
+    }
+
+    fn rename_folder(&mut self) {
+        let Some(folder) = self.random_folder() else { return };
+        let name = random_name(&mut self.rng);
+        let clean = clean_name(&name);
+        let library = self.engine.library();
+        let current = library.folder(folder).expect("picked from library").name.clone();
+        let other = library.find_folder(&clean).is_some_and(|other| other != folder);
+        match self.command(Command::RenameFolder(folder, name.clone())) {
+            Ok(()) => {
+                assert!(!other && !clean.is_empty());
+                let renamed = self.engine.library().folder(folder).expect("still there");
+                assert_eq!(renamed.name, clean);
+            }
+            Err(OpError::NoChange) => assert_eq!(current, clean),
+            Err(OpError::EmptyName) => assert_eq!(clean, ""),
+            Err(OpError::DuplicateFolder(_)) => assert!(other),
+            Err(error) => panic!("unexpected rejection of rename to {name:?}: {error}"),
+        }
+    }
+
+    /// Deleting a folder deletes the feeds in it, and nothing else.
+    fn remove_folder(&mut self) {
+        let Some(folder) = self.random_folder() else { return };
+        let library = self.engine.library();
+        let inside: Vec<SourceId> = library.sources_in(Some(folder)).map(|s| s.id).collect();
+        let others = library.source_count() - inside.len();
+        self.command(Command::RemoveFolder(folder)).expect("existing folders can be removed");
+        let library = self.engine.library();
+        assert!(library.folder(folder).is_none());
+        assert_eq!(library.source_count(), others);
+        assert!(inside.iter().all(|id| library.source(*id).is_none()));
+    }
+
+    fn rename_source(&mut self) {
+        let Some(source) = self.random_source() else { return };
+        let name = self.rng.chance(70).then(|| random_name(&mut self.rng));
+        let before = self.engine.library().source(source).expect("picked").clone();
+        match self.command(Command::RenameSource(source, name.clone())) {
+            Ok(()) => assert_ne!(self.engine.library().source(source), Some(&before)),
+            Err(OpError::NoChange) => {}
+            Err(error) => panic!("unexpected rejection of rename to {name:?}: {error}"),
+        }
+        let after = self.engine.library().source(source).expect("renaming keeps it");
+        let expected = name.map(|name| clean_name(&name)).filter(|name| !name.is_empty());
+        match expected {
+            Some(name) => assert_eq!(after.name(), name),
+            None => assert_eq!(after.custom_name, None),
+        }
+    }
+
+    fn move_source(&mut self) {
+        let Some(source) = self.random_source() else { return };
+        let folder = self.random_folder();
+        let before = self.engine.library().source(source).expect("picked").folder;
+        match self.command(Command::MoveSource(source, folder)) {
+            Ok(()) => assert_ne!(before, folder),
+            Err(OpError::NoChange) => assert_eq!(before, folder),
+            Err(error) => panic!("unexpected rejection of move: {error}"),
+        }
+        assert_eq!(self.engine.library().source(source).expect("moving keeps it").folder, folder);
     }
 
     fn toggle_read(&mut self) {
@@ -296,13 +433,19 @@ impl Simulation {
         (!ids.is_empty()).then(|| *self.rng.pick(&ids))
     }
 
+    /// A folder, or `None` (the top level) half the time.
+    fn random_folder(&mut self) -> Option<FolderId> {
+        let ids: Vec<FolderId> = self.engine.library().folders().map(|folder| folder.id).collect();
+        (!ids.is_empty() && self.rng.chance(50)).then(|| *self.rng.pick(&ids))
+    }
+
     fn random_view(&mut self) -> Option<View> {
         Some(match self.rng.range(0..6) {
             0 => View::All,
             1 => View::Unread,
             2 => View::Starred,
             3 => View::Today,
-            4 => View::Group(*self.rng.pick(&SourceGroup::ALL)),
+            4 => View::Folder(self.random_folder()?),
             _ => View::Source(self.random_source()?),
         })
     }
@@ -405,18 +548,30 @@ impl Simulation {
         let expected =
             all.iter().filter(|id| library.entry(**id).is_some_and(|e| e.published >= cutoff));
         assert!(today.iter().copied().eq(expected.copied()), "Today is not the last day of All");
-        let mut grouped = 0;
-        for group in SourceGroup::ALL {
-            let listed = library.entries_in(View::Group(group), now);
+        // Folders and the top level partition the entries.
+        let mut foldered = 0;
+        let folders: Vec<FolderId> = library.folders().map(|folder| folder.id).collect();
+        for folder in &folders {
+            let listed = library.entries_in(View::Folder(*folder), now);
             assert!(listed.iter().all(|id| {
                 let entry = library.entry(*id).expect("listed");
-                library.source(entry.source).is_some_and(|source| source.kind.group() == group)
+                library.source(entry.source).is_some_and(|source| source.folder == Some(*folder))
             }));
-            grouped += listed.len();
+            foldered += listed.len();
         }
-        assert_eq!(grouped, all.len(), "every entry is in exactly one folder");
-        let views =
-            SourceGroup::ALL.map(View::Group).into_iter().chain([View::Today, View::Starred]);
+        let top_level: usize = library
+            .sources_in(None)
+            .map(|source| library.entries_in(View::Source(source.id), now).len())
+            .sum();
+        assert_eq!(foldered + top_level, all.len(), "every entry is in exactly one place");
+        assert!(
+            library.entries().all(|entry| entry.title.chars().any(char::is_alphanumeric)),
+            "untitled posts are titled by their text"
+        );
+        if library.source_count() == 0 {
+            assert!(all.is_empty() && library.unread_total() == 0, "an empty library is empty");
+        }
+        let views = folders.iter().map(|id| View::Folder(*id)).chain([View::Today, View::Starred]);
         for view in views {
             let listed = library.entries_in(view, now);
             let unread = listed.iter().filter(|id| library.entry(**id).is_some_and(|e| !e.read));
@@ -448,15 +603,31 @@ impl Simulation {
     }
 }
 
-/// Text a user might type into the add-source bar, good and bad.
+/// A name a user might give a folder or feed, good and bad.
+fn random_name(rng: &mut Prng) -> String {
+    let n = rng.range(0..12);
+    match rng.range(0..9) {
+        0 => format!("Folder {n}"),
+        1 => format!("FOLDER {n}"), // Same as above, ignoring case.
+        2 => format!("  Folder\n\t{n}  "), // Same again, once cleaned.
+        3 => String::new(),
+        4 => "   ".to_owned(),
+        5 => "Ünïcödé 🚀".to_owned(),
+        6 => "x".repeat(TITLE_BYTES_MAX + 50),
+        7 => format!("News & <Views> \"{n}\""),
+        _ => format!("Reading {n}"),
+    }
+}
+
+/// Text a user might type into the Add Feed sheet, good and bad.
 fn random_input(rng: &mut Prng) -> String {
     let n = rng.range(0..40);
     match rng.range(0..22) {
-        0 => "hn".to_owned(),
-        1 => "HN best".to_owned(),
-        2 => "hacker news".to_owned(),
-        3 => "geohot".to_owned(),
-        4 => "Sam Altman".to_owned(),
+        0 => format!("https://hnrss.org/newest?points={n}"),
+        1 => "https://hnrss.org/best".to_owned(),
+        2 => "news.ycombinator.com/rss".to_owned(),
+        3 => format!("ünïcödé{n}"),
+        4 => "Hacker News".to_owned(),
         5 => format!("substack writer{n}"),
         6 => format!("writer{n}"),
         7 => format!("@writer{n}"),
@@ -483,7 +654,7 @@ fn random_opml(rng: &mut Prng) -> String {
     let count = if rng.chance(5) { 300 } else { rng.range(0..30) };
     for index in 0..count {
         let n = rng.range(0..60);
-        let outline = match rng.range(0..8) {
+        let outline = match rng.range(0..10) {
             0 => format!(
                 "<outline text=\"w{n}\" type=\"rss\" xmlUrl=\"https://writer{n}.substack.com/feed\"/>"
             ),
@@ -491,7 +662,14 @@ fn random_opml(rng: &mut Prng) -> String {
             2 => "<outline text=\"no url\"/>".to_owned(),
             3 => "<outline xmlUrl=\"not a url\"/>".to_owned(),
             4 => format!(
-                "<outline text=\"folder\"><outline xmlUrl=\"https://nested{n}.example/feed\"/></outline>"
+                "<outline text=\"Folder {}\"><outline xmlUrl=\"https://nested{n}.example/feed\"/></outline>",
+                n % 5
+            ),
+            // Deep nesting: the feed goes into the outermost folder.
+            9 => format!(
+                "<outline title=\"Deep {}\"><outline text=\"inner\"><outline text=\"innermost\">\
+                 <outline xmlUrl=\"https://deep{n}.example/feed\"/></outline></outline></outline>",
+                n % 3
             ),
             5 => "<outline xmlUrl=\"https://hnrss.org/frontpage\"/>".to_owned(),
             6 => format!("<outline XMLURL=\"https://upper{n}.example/feed\"/>"),
@@ -525,10 +703,6 @@ fn assert_round_trips(kind: &SourceKind) {
     let custom_domain_substack =
         matches!(kind, SourceKind::Substack { host } if !host.ends_with(".substack.com"));
     if !custom_domain_substack {
-        assert_eq!(
-            parse_input(&url),
-            Ok(SourceInput::Source(kind.clone())),
-            "{url} does not round-trip"
-        );
+        assert_eq!(parse_input(&url), Ok(kind.clone()), "{url} does not round-trip");
     }
 }

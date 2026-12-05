@@ -114,7 +114,7 @@ impl SimWeb {
     }
 
     fn serve_feed(&self, path: &str, host: &str, now: Timestamp) -> Result<Vec<u8>, FetchError> {
-        if path.starts_with("hnrss.org/") {
+        if path.starts_with("hnrss.org/") || host == "news.ycombinator.com" {
             return Ok(hn_feed(self.seed, path, now).into_bytes());
         }
         let mut profile = self.profile(path);
@@ -402,8 +402,10 @@ fn title(rng: &mut Prng, index: u64) -> String {
     if rng.chance(3) {
         title = "long ".repeat(200);
     }
-    if rng.chance(3) {
-        title.clear(); // Untitled posts fall back to their text.
+    if rng.chance(4) {
+        // Untitled posts, and posts titled only with punctuation, are shown
+        // by the start of their text.
+        return (*rng.pick(&["", "-", " – ", "..."])).to_owned();
     }
     let _ = write!(title, " #{index}");
     title

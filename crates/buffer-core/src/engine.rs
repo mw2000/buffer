@@ -11,9 +11,10 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::ingest::{FetchedFeed, IngestError};
-use crate::library::{EntryId, Library, Op, OpError, SourceId};
+use crate::library::{EntryId, FolderId, Library, Op, OpError, SourceId};
 use crate::limits::{FETCH_INFLIGHT_MAX, RESPONSES_PER_PUMP_MAX, SOURCES_MAX};
 use crate::metrics::metrics;
+use crate::opml::OpmlFeed;
 use crate::prng::Prng;
 use crate::scheduler::Scheduler;
 use crate::source::SourceKind;
@@ -79,12 +80,31 @@ pub trait Fetcher {
 /// Something the user asked for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Command {
-    /// Subscribe to one source.
-    AddSource(SourceKind),
-    /// Subscribe to many (OPML import); duplicates are skipped.
-    Import(Vec<SourceKind>),
+    /// Subscribe to one source, in a folder or at the top level, with an
+    /// optional name of the user's.
+    AddSource {
+        /// What to subscribe to.
+        kind: SourceKind,
+        /// Where to put it.
+        folder: Option<FolderId>,
+        /// What to call it instead of the feed's title.
+        name: Option<String>,
+    },
+    /// Subscribe to many (OPML import), creating their folders by name;
+    /// feeds already followed are skipped.
+    Import(Vec<OpmlFeed>),
     /// Unsubscribe.
     RemoveSource(SourceId),
+    /// Rename a source; `None` goes back to the feed's title.
+    RenameSource(SourceId, Option<String>),
+    /// Move a source into a folder, or to the top level.
+    MoveSource(SourceId, Option<FolderId>),
+    /// Create a folder.
+    AddFolder(String),
+    /// Rename a folder.
+    RenameFolder(FolderId, String),
+    /// Delete a folder and the sources in it.
+    RemoveFolder(FolderId),
     /// Mark one entry read or unread.
     SetRead(EntryId, bool),
     /// Star or unstar one entry.
@@ -99,9 +119,14 @@ pub enum Command {
 impl Command {
     fn name(&self) -> &'static str {
         match self {
-            Self::AddSource(_) => "add_source",
+            Self::AddSource { .. } => "add_source",
             Self::Import(_) => "import",
             Self::RemoveSource(_) => "remove_source",
+            Self::RenameSource(..) => "rename_source",
+            Self::MoveSource(..) => "move_source",
+            Self::AddFolder(_) => "add_folder",
+            Self::RenameFolder(..) => "rename_folder",
+            Self::RemoveFolder(_) => "remove_folder",
             Self::SetRead(..) => "set_read",
             Self::SetStarred(..) => "set_starred",
             Self::MarkRead(_) => "mark_read",
@@ -185,9 +210,22 @@ impl Engine {
     pub fn command(&mut self, command: Command, now: Timestamp) -> Result<Vec<Op>, OpError> {
         metrics().commands.add(1, &[opentelemetry::KeyValue::new("command", command.name())]);
         let ops = match command {
-            Command::AddSource(kind) => vec![self.apply(Op::AddSource { kind, at: now })?],
-            Command::Import(kinds) => self.import(kinds, now)?,
+            Command::AddSource { kind, folder, name } => {
+                vec![self.apply(Op::AddSource { kind, at: now, folder, name })?]
+            }
+            Command::Import(feeds) => self.import(feeds, now)?,
             Command::RemoveSource(source) => vec![self.apply(Op::RemoveSource { source })?],
+            Command::RenameSource(source, name) => {
+                vec![self.apply(Op::RenameSource { source, name })?]
+            }
+            Command::MoveSource(source, folder) => {
+                vec![self.apply(Op::MoveSource { source, folder })?]
+            }
+            Command::AddFolder(name) => vec![self.apply(Op::AddFolder { name })?],
+            Command::RenameFolder(folder, name) => {
+                vec![self.apply(Op::RenameFolder { folder, name })?]
+            }
+            Command::RemoveFolder(folder) => vec![self.apply(Op::RemoveFolder { folder })?],
             Command::SetRead(entry, read) => vec![self.apply(Op::SetRead { entry, read })?],
             Command::SetStarred(entry, starred) => {
                 vec![self.apply(Op::SetStarred { entry, starred })?]
@@ -233,21 +271,47 @@ impl Engine {
         ops
     }
 
-    fn import(&mut self, kinds: Vec<SourceKind>, now: Timestamp) -> Result<Vec<Op>, OpError> {
-        assert!(kinds.len() <= SOURCES_MAX);
+    /// Adds every feed not yet followed, creating folders as needed. Stops
+    /// at the first limit reached, keeping what was added before it.
+    fn import(&mut self, feeds: Vec<OpmlFeed>, now: Timestamp) -> Result<Vec<Op>, OpError> {
+        assert!(feeds.len() <= SOURCES_MAX);
         let mut ops = Vec::new();
-        for kind in kinds {
-            match self.apply(Op::AddSource { kind, at: now }) {
-                Ok(op) => ops.push(op),
-                Err(OpError::DuplicateSource(_)) => {}
-                Err(error) if ops.is_empty() => return Err(error),
-                Err(_) => break,
+        let mut failure = None;
+        for feed in feeds {
+            if self.library.find_source(&feed.kind).is_some() {
+                continue;
+            }
+            // Every applied op goes into `ops`, even when a later one fails,
+            // so the journal sees exactly what the library applied.
+            if let Err(error) = self.import_one(feed, now, &mut ops) {
+                failure = Some(error);
+                break;
             }
         }
-        if ops.is_empty() {
-            return Err(OpError::NoChange);
+        match failure {
+            Some(error) if ops.is_empty() => Err(error),
+            _ if ops.is_empty() => Err(OpError::NoChange),
+            _ => Ok(ops),
         }
-        Ok(ops)
+    }
+
+    fn import_one(
+        &mut self,
+        feed: OpmlFeed,
+        now: Timestamp,
+        ops: &mut Vec<Op>,
+    ) -> Result<(), OpError> {
+        let mut folder = None;
+        if let Some(name) = &feed.folder {
+            if self.library.find_folder(name).is_none() {
+                ops.push(self.apply(Op::AddFolder { name: name.clone() })?);
+            }
+            folder = self.library.find_folder(name);
+            assert!(folder.is_some(), "the folder exists or was just added");
+        }
+        let add = Op::AddSource { kind: feed.kind, at: now, folder, name: None };
+        ops.push(self.apply(add)?);
+        Ok(())
     }
 
     fn complete(&mut self, response: FetchResponse, now: Timestamp) -> Option<Op> {
@@ -291,9 +355,9 @@ impl Engine {
         let kind = url::Url::parse(url).ok().map(|url| SourceKind::from_feed_url(&url));
         let op = kind
             .filter(|_| relocations < RELOCATIONS_MAX)
-            .map(|kind| Op::Relocate { source, kind })
-            .and_then(|op| self.library.apply(&op).ok().map(|()| op));
-        if let Some(op) = op {
+            .map(|kind| Op::Relocate { source, kind });
+        let applied = op.as_ref().map(|op| self.library.apply(op));
+        if let (Some(op), Some(Ok(()))) = (op, &applied) {
             *self.relocations.entry(source).or_insert(0) += 1;
             record_fetch("relocated");
             self.scheduler.retry_now(source, now);
@@ -301,7 +365,12 @@ impl Engine {
         }
         record_fetch("error");
         self.scheduler.failed(source, now, &mut self.rng);
-        let message = format!("page links to a feed we cannot follow: {url}");
+        let message = match applied {
+            Some(Err(OpError::DuplicateSource(_))) => {
+                "This site’s feed is already in your subscriptions.".to_owned()
+            }
+            _ => format!("The page links to a feed that could not be followed: {url}"),
+        };
         let op = Op::FetchFailed { source, at: now, message };
         self.apply(op).expect("a failure for an existing source always applies")
     }
