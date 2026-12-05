@@ -106,7 +106,7 @@ impl HttpClient for ImageClient {
 /// keeps the reading list private.
 pub fn favicon_url(source: &Source) -> Option<SharedString> {
     let site = match &source.kind {
-        SourceKind::HackerNews(_) => "https://news.ycombinator.com".to_owned(),
+        SourceKind::HackerNews { .. } => "https://news.ycombinator.com".to_owned(),
         kind => source.site_url.clone().unwrap_or_else(|| kind.feed_url()),
     };
     let (scheme, rest) = site.split_once("://")?;

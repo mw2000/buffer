@@ -2,17 +2,18 @@
 //! smart feeds and folders, the timeline, and the article.
 
 use buffer_core::article::{Block, ListMarker};
-use buffer_core::library::{Entry, Source, View as Filter};
-use buffer_core::source::SourceGroup;
+use buffer_core::library::{Entry, EntryId, FolderId, Source, View as Filter};
 use buffer_core::time::{Clock as _, Timestamp};
 use gpui::{
-    AnyElement, ClickEvent, Context, Font, FontWeight, Hsla, ImageSource, IntoElement,
-    ParentElement, Pixels, Render, SharedString, Stateful, Styled, TextRun, Window, div, font, img,
-    list, prelude::*, px, retain_all, svg, uniform_list,
+    AnyElement, ClickEvent, Context, Font, FontWeight, Hsla, ImageSource, IntoElement, MouseButton,
+    MouseDownEvent, ParentElement, Pixels, Render, SharedString, Stateful, Styled, TextRun, Window,
+    div, font, img, list, prelude::*, px, retain_all, svg, uniform_list,
 };
 
 use crate::images::favicon_url;
-use crate::reader::{ARTICLE_TAIL, Reader, SidebarRow};
+use crate::menus::MenuTarget;
+use crate::overlays::button;
+use crate::reader::{ARTICLE_TAIL, DraggedFeed, Reader, SidebarRow};
 use crate::rich_text;
 use crate::theme::{MONO, SANS, Theme};
 
@@ -53,12 +54,83 @@ impl Render for Reader {
             .child(self.render_sidebar(cx))
             .child(self.render_timeline(cx))
             .child(self.render_detail(cx))
-            .children(self.input.is_some().then(|| self.render_input()))
             .children(self.status.is_some().then(|| self.render_status(cx)))
+            .children(self.sheet.is_some().then(|| self.render_sheet(cx)))
+            .children(self.menu.is_some().then(|| self.render_menu(cx)))
+    }
+}
+
+impl Render for DraggedFeed {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<'_, Self>) -> impl IntoElement {
+        let theme = self.theme;
+        div()
+            .px_2()
+            .py_1()
+            .rounded_md()
+            .bg(theme.elevated)
+            .border_1()
+            .border_color(theme.rule)
+            .shadow_md()
+            .font_family(SANS)
+            .text_size(px(13.0))
+            .text_color(theme.sidebar_text)
+            .child(self.name.clone())
     }
 }
 
 impl Reader {
+    /// The article pane with nothing selected: `NetNewsWire`'s "No
+    /// Selection", or, with no subscriptions yet, a welcome with the two
+    /// ways to start.
+    fn render_empty_detail(&self, cx: &mut Context<'_, Self>) -> AnyElement {
+        let theme = self.theme;
+        let pane = div().flex_1().flex().flex_col().items_center().justify_center();
+        if self.engine.library().source_count() > 0 {
+            return pane
+                .text_size(px(15.0))
+                .text_color(theme.secondary)
+                .child("No Selection")
+                .into_any_element();
+        }
+        let add = cx.listener(|this, _: &ClickEvent, _, cx| this.open_add_feed(cx));
+        let import = cx.listener(|_, _: &ClickEvent, _, cx| Self::import_opml(cx));
+        pane.gap_3()
+            .child(
+                div().text_size(px(22.0)).font_weight(FontWeight::BOLD).child("Welcome to Buffer"),
+            )
+            .child(
+                div()
+                    .max_w(px(380.0))
+                    .text_center()
+                    .text_size(px(14.0))
+                    .line_height(px(20.0))
+                    .text_color(theme.secondary)
+                    .child(
+                        "Subscribe to the sites you read. Add a feed by its web address or a \
+                         Substack name, or bring your subscriptions from another reader.",
+                    ),
+            )
+            .child(
+                div()
+                    .mt_2()
+                    .flex()
+                    .gap_3()
+                    .child(
+                        button(&theme, "welcome-import", "Import Subscriptions…", false)
+                            .on_click(import),
+                    )
+                    .child(button(&theme, "welcome-add", "Add Feed…", true).on_click(add)),
+            )
+            .child(
+                div()
+                    .mt_1()
+                    .text_size(px(12.0))
+                    .text_color(theme.secondary)
+                    .child("Ctrl-N adds a feed at any time."),
+            )
+            .into_any_element()
+    }
+
     fn render_sidebar(&self, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let theme = self.theme;
         let rows: Vec<AnyElement> = self
@@ -68,7 +140,10 @@ impl Reader {
             .map(|(index, row)| self.render_sidebar_row(index, *row, cx))
             .collect();
         let refresh = cx.listener(|this, _: &ClickEvent, _, cx| this.refresh_all(cx));
-        let add = cx.listener(|this, _: &ClickEvent, _, cx| this.open_input(cx));
+        let add = cx.listener(|this, event: &ClickEvent, _, cx| {
+            this.open_menu(MenuTarget::AddButton, event.position(), cx);
+        });
+        let has_feeds = self.engine.library().source_count() > 0;
         div()
             .w(px(SIDEBAR_WIDTH))
             .flex_none()
@@ -81,27 +156,51 @@ impl Reader {
             .child(
                 toolbar(&theme)
                     .justify_end()
-                    .child(tool(&theme, "refresh", "refresh.svg", theme.icon, Box::new(refresh)))
+                    .gap_1()
+                    .when(has_feeds, |bar| {
+                        bar.child(tool(
+                            &theme,
+                            "refresh",
+                            "refresh.svg",
+                            theme.icon,
+                            Box::new(refresh),
+                        ))
+                    })
                     .child(tool(&theme, "add", "plus.svg", theme.icon, Box::new(add))),
             )
-            .child(div().id("sidebar").flex_1().overflow_y_scroll().px_2().pb_2().children(rows))
             .child(
+                div()
+                    .id("sidebar")
+                    .flex_1()
+                    .overflow_y_scroll()
+                    .px_2()
+                    .pb_2()
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                            this.open_menu(MenuTarget::SidebarSpace, event.position, cx);
+                        }),
+                    )
+                    .children(rows),
+            )
+            .children(self.fetch_summary().map(|summary| {
                 div()
                     .px_4()
                     .py_2()
                     .text_size(px(11.0))
                     .text_color(theme.sidebar_dim)
                     .one_line()
-                    .child(self.fetch_summary()),
-            )
+                    .child(summary)
+            }))
     }
 
-    fn fetch_summary(&self) -> String {
-        let inflight = self.engine.fetches_inflight();
-        match inflight {
-            0 => "⌃N add a feed · ⇧R refresh".to_owned(),
-            1 => "Refreshing 1 feed…".to_owned(),
-            _ => format!("Refreshing {inflight} feeds…"),
+    /// `NetNewsWire` shows progress at the foot of the sidebar only while
+    /// it refreshes.
+    fn fetch_summary(&self) -> Option<String> {
+        match self.engine.fetches_inflight() {
+            0 => None,
+            1 => Some("Refreshing 1 feed…".to_owned()),
+            inflight => Some(format!("Refreshing {inflight} feeds…")),
         }
     }
 
@@ -114,47 +213,59 @@ impl Reader {
         let theme = self.theme;
         let filter = match row {
             SidebarRow::Heading(label) => {
-                return div()
+                let heading = div()
+                    .id(("heading", index))
                     .px_2()
                     .pt_3()
                     .pb_1()
                     .text_size(px(11.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme.sidebar_dim)
-                    .child(label)
-                    .into_any_element();
+                    .child(label);
+                // The Feeds heading takes feeds dropped out of their folder.
+                return if label == "Feeds" {
+                    heading
+                        .drag_over::<DraggedFeed>(move |style, _, _, _| style.bg(theme.hover))
+                        .on_drop(cx.listener(|this, feed: &DraggedFeed, _, cx| {
+                            this.move_feed(feed.id, None, cx);
+                        }))
+                        .into_any_element()
+                } else {
+                    heading.into_any_element()
+                };
             }
             SidebarRow::Filter(filter) => filter,
         };
         let library = self.engine.library();
-        let (label, unread) = match filter {
-            Filter::Today => ("Today".to_owned(), self.counts.today),
-            Filter::All | Filter::Unread => ("All Unread".to_owned(), library.unread_total()),
-            Filter::Starred => ("Starred".to_owned(), self.counts.starred),
-            Filter::Group(group) => {
-                (group.label().to_owned(), library.unread_in(filter, Timestamp::ZERO))
-            }
-            Filter::Source(id) => match library.source(id) {
-                Some(source) => (source.title.clone(), source.unread),
-                None => (String::new(), 0),
-            },
-        };
-        let selected = self.filter == filter;
         let source = match filter {
             Filter::Source(id) => library.source(id),
             _ => None,
         };
+        let (label, unread) = match filter {
+            Filter::Today => ("Today".to_owned(), self.counts.today),
+            Filter::All | Filter::Unread => ("All Unread".to_owned(), library.unread_total()),
+            Filter::Starred => ("Starred".to_owned(), self.counts.starred),
+            Filter::Folder(id) => (
+                library.folder(id).map(|folder| folder.name.clone()).unwrap_or_default(),
+                library.unread_in(filter, Timestamp::ZERO),
+            ),
+            Filter::Source(_) => {
+                source.map_or((String::new(), 0), |s| (s.name().to_owned(), s.unread))
+            }
+        };
+        let selected = self.filter == filter;
         let disclosure = match filter {
-            Filter::Group(group) => Some(self.render_disclosure(group, cx)),
+            Filter::Folder(id) => Some(self.render_disclosure(id, cx)),
             _ => None,
         };
+        let in_folder = source.is_some_and(|source| source.folder.is_some());
         let indent = match filter {
-            Filter::Source(_) => px(20.0),
-            Filter::Group(_) => px(0.0),
-            _ => px(6.0),
+            Filter::Folder(_) => px(0.0),
+            Filter::Source(_) if in_folder => px(34.0),
+            _ => px(20.0),
         };
         let trailing = source.map_or(Trailing::Count(unread), |source| self.trailing(source));
-        div()
+        let mut row = div()
             .id(("sidebar-row", index))
             .flex()
             .items_center()
@@ -167,27 +278,53 @@ impl Reader {
             .text_color(theme.sidebar_text)
             .when(selected, |row| row.bg(theme.sidebar_selected))
             .when(!selected, |row| row.hover(|row| row.bg(theme.hover)))
-            .on_click(cx.listener(move |this, _, _, cx| this.select_filter(filter, cx)))
-            .children(disclosure)
+            .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                if event.standard_click() {
+                    this.select_filter(filter, cx);
+                }
+            }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.select_filter(filter, cx);
+                    this.open_menu(MenuTarget::Sidebar(filter), event.position, cx);
+                }),
+            );
+        match filter {
+            Filter::Folder(folder) => {
+                row = row
+                    .drag_over::<DraggedFeed>(move |style, _, _, _| style.bg(theme.hover))
+                    .on_drop(cx.listener(move |this, feed: &DraggedFeed, _, cx| {
+                        this.move_feed(feed.id, Some(folder), cx);
+                    }));
+            }
+            Filter::Source(id) => {
+                let dragged = DraggedFeed { id, name: label.clone(), theme };
+                row = row.on_drag(dragged, |feed, _, _, cx| cx.new(|_| feed.clone()));
+            }
+            Filter::All | Filter::Unread | Filter::Starred | Filter::Today => {}
+        }
+        row.children(disclosure)
             .child(self.sidebar_icon(filter, source))
             .child(div().flex_1().min_w_0().one_line().child(label))
             .child(trailing.render(&theme))
             .into_any_element()
     }
 
-    fn render_disclosure(&self, group: SourceGroup, cx: &mut Context<'_, Self>) -> AnyElement {
+    fn render_disclosure(&self, folder: FolderId, cx: &mut Context<'_, Self>) -> AnyElement {
         let theme = self.theme;
-        let collapsed = self.collapsed.contains(&group);
+        let collapsed = self.collapsed.contains(&folder);
         let icon = if collapsed { "chevron-right.svg" } else { "chevron-down.svg" };
         div()
-            .id(("disclosure", group as usize))
+            .id(("disclosure", folder.0 as usize))
             .size(px(14.0))
             .flex()
             .items_center()
             .justify_center()
             .on_click(cx.listener(move |this, _, _, cx| {
                 cx.stop_propagation();
-                this.toggle_folder(group, cx);
+                this.toggle_folder(folder, cx);
             }))
             .child(icon_svg(icon, 11.0, theme.sidebar_dim))
             .into_any_element()
@@ -199,7 +336,7 @@ impl Reader {
             Filter::Today => icon_svg("sun.svg", 16.0, theme.icon_today),
             Filter::All | Filter::Unread => icon_svg("all-unread.svg", 16.0, theme.icon_folder),
             Filter::Starred => icon_svg("star-fill.svg", 16.0, theme.icon_star),
-            Filter::Group(_) => icon_svg("folder.svg", 16.0, theme.icon_folder),
+            Filter::Folder(_) => icon_svg("folder.svg", 16.0, theme.icon_folder),
             Filter::Source(_) => match source {
                 Some(source) => favicon(source, 16.0, &theme),
                 None => div().into_any_element(),
@@ -298,28 +435,37 @@ impl Reader {
             Filter::Today => "Today".to_owned(),
             Filter::All | Filter::Unread => "All Unread".to_owned(),
             Filter::Starred => "Starred".to_owned(),
-            Filter::Group(group) => group.label().to_owned(),
+            Filter::Folder(id) => self
+                .engine
+                .library()
+                .folder(id)
+                .map(|folder| folder.name.clone())
+                .unwrap_or_default(),
             Filter::Source(id) => self
                 .engine
                 .library()
                 .source(id)
-                .map(|source| source.title.clone())
+                .map(|source| source.name().to_owned())
                 .unwrap_or_default(),
         }
     }
 
     fn empty_timeline_message(&self) -> String {
+        let library = self.engine.library();
+        if library.source_count() == 0 {
+            return "No feeds yet".to_owned();
+        }
         match self.filter {
-            Filter::Today if self.engine.fetches_inflight() > 0 => {
+            _ if self.engine.fetches_inflight() > 0 && library.entry_count() == 0 => {
                 "Fetching your feeds…".to_owned()
             }
             Filter::Today => "Nothing new today".to_owned(),
             Filter::All | Filter::Unread => "All caught up".to_owned(),
-            Filter::Starred => "Press S to star an article".to_owned(),
-            Filter::Group(_) => "No articles".to_owned(),
-            Filter::Source(id) => match self.engine.library().source(id) {
+            Filter::Starred => "No starred articles".to_owned(),
+            Filter::Folder(_) => "No articles".to_owned(),
+            Filter::Source(id) => match library.source(id) {
                 Some(source) if self.engine.is_fetching(id) => {
-                    format!("Fetching {}…", source.title)
+                    format!("Fetching {}…", source.name())
                 }
                 Some(Source { last_failure: Some(failure), .. }) => failure.message.clone(),
                 _ => "No articles yet".to_owned(),
@@ -358,7 +504,7 @@ impl Reader {
         } else {
             clamp_lines(&summary, FontWeight::NORMAL, summary_lines, window).0
         };
-        let feed = source.map(|source| source.title.clone()).unwrap_or_default();
+        let feed = source.map(|source| source.name().to_owned()).unwrap_or_default();
         let feed = match &entry.hn {
             Some(hn) => format!("{feed} · {} points", hn.points.unwrap_or(0)),
             None => feed,
@@ -433,7 +579,26 @@ impl Reader {
                     if selected { theme.on_selection } else { theme.icon_star },
                 )))
             });
-        row.on_click(cx.listener(move |this, _, _, cx| this.select_entry(id, cx))).child(cell)
+        Self::row_interaction(row, id, cx).child(cell)
+    }
+
+    /// Click selects a timeline row; right-click opens its menu.
+    fn row_interaction(
+        row: Stateful<gpui::Div>,
+        id: EntryId,
+        cx: &mut Context<'_, Self>,
+    ) -> Stateful<gpui::Div> {
+        row.on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+            if event.standard_click() {
+                this.select_entry(id, cx);
+            }
+        }))
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                this.open_menu(MenuTarget::Entry(id), event.position, cx);
+            }),
+        )
     }
 
     fn render_detail(&self, cx: &mut Context<'_, Self>) -> impl IntoElement {
@@ -448,7 +613,7 @@ impl Reader {
             .bg(theme.pane)
             .child(self.render_detail_toolbar(entry, cx));
         let Some(entry) = entry else {
-            return pane.child(empty_detail(&theme));
+            return pane.child(self.render_empty_detail(cx));
         };
         // One image cache per article: switching articles drops the last
         // article's decoded images.
@@ -533,7 +698,7 @@ impl Reader {
     fn render_article_header(&self, entry: &Entry, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let theme = self.theme;
         let source = self.engine.library().source(entry.source);
-        let feed = source.map(|source| source.title.clone()).unwrap_or_default();
+        let feed = source.map(|source| source.name().to_owned()).unwrap_or_default();
         let mut dateline = full_date(entry.published);
         if let Some(hn) = &entry.hn {
             let points = plural(hn.points.unwrap_or(0), "point");
@@ -609,59 +774,6 @@ impl Reader {
                         .child(hint),
                 )
             })
-    }
-
-    fn render_input(&self) -> impl IntoElement {
-        let theme = self.theme;
-        let field = self.input.clone().unwrap_or_default();
-        let text = if field.text.is_empty() {
-            div()
-                .text_color(theme.secondary)
-                .child("stratechery, hn best, example.com/feed, ~/subs.opml")
-        } else {
-            div().child(field.text.clone())
-        };
-        let hint = if field.busy { "Importing…" } else { "Return to add · Esc to cancel" };
-        div()
-            .absolute()
-            .inset_0()
-            .flex()
-            .flex_col()
-            .items_center()
-            .pt(px(120.0))
-            .bg(gpui::black().opacity(0.3))
-            .child(
-                div()
-                    .w(px(520.0))
-                    .p_5()
-                    .rounded_xl()
-                    .bg(theme.elevated)
-                    .border_1()
-                    .border_color(theme.rule)
-                    .shadow_lg()
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .child(div().text_size(px(15.0)).font_weight(FontWeight::BOLD).child("Add a Feed"))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .px_3()
-                            .h(px(32.0))
-                            .rounded_md()
-                            .border_2()
-                            .border_color(theme.unread_dot)
-                            .bg(theme.pane)
-                            .text_size(px(13.0))
-                            .child(text.flex_none())
-                            .child(div().w(px(1.5)).h(px(16.0)).bg(theme.unread_dot)),
-                    )
-                    .children(field.error.map(|error| div().text_color(theme.danger).child(error)))
-                    .child(div().text_size(px(11.5)).text_color(theme.secondary).child(format!(
-                        "A Substack name or URL, any feed or site URL, hn / hn best, or an OPML file. {hint}"
-                    ))),
-            )
     }
 
     fn render_status(&self, cx: &mut Context<'_, Self>) -> impl IntoElement {
@@ -823,7 +935,7 @@ fn icon_svg(name: &'static str, size: f32, color: Hsla) -> AnyElement {
 /// site has none.
 fn favicon(source: &Source, size: f32, theme: &Theme) -> AnyElement {
     let initial: SharedString =
-        source.title.chars().next().map_or('·', |c| c.to_ascii_uppercase()).to_string().into();
+        source.name().chars().next().map_or('·', |c| c.to_ascii_uppercase()).to_string().into();
     let tile_color = theme.sidebar_dim;
     let tile = move || {
         div()
@@ -961,29 +1073,6 @@ fn plural(count: u32, noun: &str) -> String {
 
 fn indent(depth: u8) -> Pixels {
     px(f32::from(depth) * 20.0)
-}
-
-fn empty_detail(theme: &Theme) -> impl IntoElement {
-    let hints = [
-        ("space", "scroll, then next unread"),
-        ("n  /  -", "next / previous unread"),
-        ("↑  ↓  a  z", "previous / next article, feed"),
-        ("r  s", "toggle read / star"),
-        ("k  o  l", "mark all read / older read / all and next"),
-        ("b  c", "open in browser / HN comments"),
-        (",  .", "collapse / expand folder"),
-        ("⌃N  ⇧R", "add a feed / refresh all"),
-    ];
-    div().flex_1().flex().flex_col().items_center().justify_center().gap_4().child(
-        div().flex().flex_col().gap_1().children(hints.map(|(key, what)| {
-            div()
-                .flex()
-                .gap_3()
-                .text_size(px(12.0))
-                .child(div().w(px(84.0)).text_color(theme.title).font_family(MONO).child(key))
-                .child(div().text_color(theme.secondary).child(what))
-        })),
-    )
 }
 
 fn instant(timestamp: Timestamp) -> Option<jiff::ZonedDateTime> {

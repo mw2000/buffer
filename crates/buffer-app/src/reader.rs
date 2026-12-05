@@ -1,4 +1,5 @@
-//! The reader window's state and behaviour. Rendering lives in `view`.
+//! The reader window's state and behaviour. Rendering lives in `view`, the
+//! modal sheets in `sheets`, and context menus in `menus`.
 //!
 //! The UI thread only ever does bounded, in-memory work: it applies ops to
 //! the engine's library, renders, and hands ops to the persistence thread.
@@ -8,24 +9,26 @@ use core::cmp::Reverse;
 use core::pin::pin;
 use core::time::Duration;
 use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::io::Read as _;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use buffer_core::article::{Article, Block};
 use buffer_core::engine::{Command, Engine};
-use buffer_core::library::{EntryId, Op, OpError, SourceId, View as Filter};
-use buffer_core::limits::{ARTICLE_IMAGES_MAX, ENTRIES_MAX, INPUT_BYTES_MAX};
+use buffer_core::library::{EntryId, FolderId, Op, OpError, Source, SourceId, View as Filter};
+use buffer_core::limits::{ARTICLE_IMAGES_MAX, ENTRIES_MAX, OPML_BYTES_MAX};
 use buffer_core::opml;
-use buffer_core::source::{SourceGroup, SourceInput, parse_input};
-use buffer_core::text::truncated;
 use buffer_core::time::Clock as _;
 use gpui::{
-    App, Context, FocusHandle, KeyBinding, KeyDownEvent, ListAlignment, ListState, ScrollStrategy,
-    Subscription, Task, UniformListScrollHandle, Window, actions, px,
+    App, Context, FocusHandle, KeyBinding, KeyDownEvent, ListAlignment, ListState,
+    PathPromptOptions, ScrollStrategy, Subscription, Task, UniformListScrollHandle, Window,
+    actions, px,
 };
 
 use crate::clock::SystemClock;
 use crate::fetcher::HttpFetcher;
+use crate::menus::Menu;
+use crate::sheets::{AddFeed, Deletion, Sheet};
 use crate::storage::Persistence;
 use crate::theme::Theme;
 
@@ -55,8 +58,9 @@ actions!(
         CollapseAll,
         ExpandAll,
         RefreshAll,
-        AddSource,
-        RemoveSource,
+        NewFeed,
+        NewFolder,
+        DeleteSelected,
         ShowToday,
         ShowUnread,
         ShowStarred,
@@ -66,8 +70,8 @@ actions!(
 
 /// Key context of the reader when no text field is open.
 const READER_CONTEXT: &str = "Reader";
-/// Key context while the add-source field is open; reader keys are inactive.
-pub const INPUT_CONTEXT: &str = "AddSource";
+/// Key context while a sheet or menu is open; reader keys are inactive.
+const MODAL_CONTEXT: &str = "Modal";
 
 /// Longest the engine pump sleeps; also how often relative dates refresh.
 const PUMP_SLEEP_MAX: Duration = Duration::from_secs(60);
@@ -124,10 +128,10 @@ pub fn bind_keys(cx: &mut App) {
         // Subscriptions.
         KeyBinding::new("shift-r", RefreshAll, reader),
         KeyBinding::new("secondary-r", RefreshAll, reader),
-        KeyBinding::new("secondary-n", AddSource, reader),
-        KeyBinding::new("shift-x", RemoveSource, reader),
-        KeyBinding::new("delete", RemoveSource, reader),
-        KeyBinding::new("backspace", RemoveSource, reader),
+        KeyBinding::new("secondary-n", NewFeed, reader),
+        KeyBinding::new("secondary-shift-n", NewFolder, reader),
+        KeyBinding::new("delete", DeleteSelected, reader),
+        KeyBinding::new("backspace", DeleteSelected, reader),
         // Smart feeds.
         KeyBinding::new("1", ShowToday, reader),
         KeyBinding::new("2", ShowUnread, reader),
@@ -145,7 +149,7 @@ pub const ARTICLE_TAIL: f32 = 160.0;
 pub enum SidebarRow {
     /// A section heading: "Smart Feeds" or "Feeds".
     Heading(&'static str),
-    /// A selectable timeline: a smart feed, a folder, or one source.
+    /// A selectable timeline: a smart feed, a folder, or one feed.
     Filter(Filter),
 }
 
@@ -163,13 +167,12 @@ pub struct Status {
     pub is_error: bool,
 }
 
-/// The add-source field.
-#[derive(Clone, Debug, Default)]
-pub struct InputField {
-    pub text: String,
-    pub error: Option<String>,
-    /// An OPML file is being read.
-    pub busy: bool,
+/// A feed being dragged in the sidebar, onto a folder or the top level.
+#[derive(Clone, Debug)]
+pub struct DraggedFeed {
+    pub id: SourceId,
+    pub name: String,
+    pub theme: Theme,
 }
 
 /// Everything the reader window owns.
@@ -183,8 +186,9 @@ pub struct Reader {
 
     pub sidebar: Vec<SidebarRow>,
     /// Folders the user collapsed.
-    pub collapsed: BTreeSet<SourceGroup>,
-    /// Every source in sidebar order, collapsed or not; "next unread" walks it.
+    pub collapsed: BTreeSet<FolderId>,
+    /// Every listed feed in sidebar order, collapsed or not; "next unread"
+    /// walks it.
     source_order: Vec<SourceId>,
     pub counts: SmartCounts,
     pub filter: Filter,
@@ -200,11 +204,11 @@ pub struct Reader {
     /// [`ARTICLE_IMAGES_MAX`]. Later images render as links.
     pub inline_images: BTreeSet<usize>,
 
-    pub input: Option<InputField>,
+    pub sheet: Option<Sheet>,
+    pub menu: Option<Menu>,
     pub status: Option<Status>,
     /// Clears `status`; replacing it cancels the previous timer.
     status_timer: Task<()>,
-    pending_removal: Option<SourceId>,
 
     /// The engine's wake-up loop; dropping it stops the loop.
     pump_task: Task<()>,
@@ -247,10 +251,10 @@ impl Reader {
             article: ListState::new(0, ListAlignment::Top, px(1000.0)),
             article_shown: None,
             inline_images: BTreeSet::new(),
-            input: None,
+            sheet: None,
+            menu: None,
             status: None,
             status_timer: Task::ready(()),
-            pending_removal: None,
             pump_task: Task::ready(()),
             _subscriptions: vec![appearance, quit],
         };
@@ -283,27 +287,42 @@ impl Reader {
         let now = self.clock.now();
         let ops = self.engine.pump(&mut self.fetcher, now);
         self.after_ops(&ops);
+        self.check_finding(cx);
         cx.notify();
         let due = self.engine.next_wakeup().map_or(PUMP_SLEEP_MAX, |due| due.since(now));
         due.clamp(PUMP_SLEEP_MIN, PUMP_SLEEP_MAX)
     }
 
-    /// Runs a user command. Returns whether it changed anything.
-    fn run(&mut self, command: Command, cx: &mut Context<'_, Self>) -> bool {
+    /// Runs a user command, then starts any fetch it made due.
+    ///
+    /// # Errors
+    ///
+    /// Returns why the library rejected the command; nothing changed.
+    pub fn try_run(&mut self, command: Command, cx: &mut Context<'_, Self>) -> Result<(), OpError> {
         let now = self.clock.now();
-        let changed = match self.engine.command(command, now) {
-            Ok(ops) => {
-                self.after_ops(&ops);
-                true
-            }
+        let result = self.engine.command(command, now).map(|ops| self.after_ops(&ops));
+        self.pump(cx);
+        result
+    }
+
+    /// Runs a user command, showing why if it was rejected. Returns whether
+    /// it changed anything.
+    pub fn run(&mut self, command: Command, cx: &mut Context<'_, Self>) -> bool {
+        match self.try_run(command, cx) {
+            Ok(()) => true,
             Err(OpError::NoChange) => false,
             Err(error) => {
                 self.show(error.to_string(), true, cx);
                 false
             }
-        };
-        self.pump(cx); // Start any fetch the command made due.
-        changed
+        }
+    }
+
+    /// Runs a command without pumping; for use from inside a pump.
+    pub fn run_quietly(&mut self, command: Command) {
+        if let Ok(ops) = self.engine.command(command, self.clock.now()) {
+            self.after_ops(&ops);
+        }
     }
 
     /// Persists applied ops and updates what the UI derives from the library.
@@ -332,10 +351,19 @@ impl Reader {
         };
     }
 
-    /// Sidebar rows: the smart feeds, then each folder and, unless it is
-    /// collapsed, its sources. The three folders always show.
-    fn rebuild_sidebar(&mut self) {
+    /// The feed Add Feed is still looking for; it stays out of the sidebar.
+    fn finding(&self) -> Option<SourceId> {
+        match &self.sheet {
+            Some(Sheet::AddFeed(AddFeed { finding, .. })) => *finding,
+            _ => None,
+        }
+    }
+
+    /// Sidebar rows: the smart feeds, then top-level feeds, then each folder
+    /// and, unless it is collapsed, its feeds; each sorted by name.
+    pub fn rebuild_sidebar(&mut self) {
         let library = self.engine.library();
+        let hidden = self.finding();
         let mut rows = vec![
             SidebarRow::Heading("Smart Feeds"),
             SidebarRow::Filter(Filter::Today),
@@ -343,24 +371,36 @@ impl Reader {
             SidebarRow::Filter(Filter::Starred),
             SidebarRow::Heading("Feeds"),
         ];
+        let feeds_in = |folder: Option<FolderId>| {
+            let mut sources: Vec<&Source> =
+                library.sources_in(folder).filter(|source| Some(source.id) != hidden).collect();
+            sources.sort_by_cached_key(|source| (source.name().to_lowercase(), source.id));
+            sources.into_iter().map(|source| source.id).collect::<Vec<_>>()
+        };
         self.source_order.clear();
-        for group in SourceGroup::ALL {
-            let mut sources: Vec<_> =
-                library.sources().filter(|source| source.kind.group() == group).collect();
-            sources.sort_by_cached_key(|source| (source.title.to_lowercase(), source.id));
-            self.source_order.extend(sources.iter().map(|source| source.id));
-            rows.push(SidebarRow::Filter(Filter::Group(group)));
-            if !self.collapsed.contains(&group) {
-                rows.extend(
-                    sources.iter().map(|source| SidebarRow::Filter(Filter::Source(source.id))),
-                );
+        let top = feeds_in(None);
+        rows.extend(top.iter().map(|id| SidebarRow::Filter(Filter::Source(*id))));
+        self.source_order.extend(top);
+        let mut folders: Vec<_> = library.folders().collect();
+        folders.sort_by_cached_key(|folder| (folder.name.to_lowercase(), folder.id));
+        for folder in folders {
+            rows.push(SidebarRow::Filter(Filter::Folder(folder.id)));
+            let inside = feeds_in(Some(folder.id));
+            if !self.collapsed.contains(&folder.id) {
+                rows.extend(inside.iter().map(|id| SidebarRow::Filter(Filter::Source(*id))));
             }
+            self.source_order.extend(inside);
         }
-        assert_eq!(self.source_order.len(), library.source_count());
+        let hidden_count = usize::from(hidden.is_some_and(|id| library.source(id).is_some()));
+        assert_eq!(self.source_order.len() + hidden_count, library.source_count());
+        self.collapsed.retain(|id| library.folder(*id).is_some());
+        let gone = match self.filter {
+            Filter::Source(id) => library.source(id).is_none(),
+            Filter::Folder(id) => library.folder(id).is_none(),
+            Filter::All | Filter::Unread | Filter::Starred | Filter::Today => false,
+        };
         self.sidebar = rows;
-        if let Filter::Source(id) = self.filter
-            && library.source(id).is_none()
-        {
+        if gone {
             self.set_filter(Filter::Today);
         }
     }
@@ -421,7 +461,6 @@ impl Reader {
             return;
         }
         self.filter = filter;
-        self.pending_removal = None;
         self.entries.clear();
         self.refresh_entries();
         // The article pane shows only an article of this timeline.
@@ -440,12 +479,10 @@ impl Reader {
     /// Shows an entry and marks it read.
     pub fn select_entry(&mut self, id: EntryId, cx: &mut Context<'_, Self>) {
         self.selected = Some(id);
-        self.pending_removal = None;
         if let Some(index) = self.entries.iter().position(|listed| *listed == id) {
             self.entry_scroll.scroll_to_item(index, ScrollStrategy::Top);
         }
-        let unread = self.engine.library().entry(id).is_some_and(|entry| !entry.read);
-        if unread {
+        if self.is_unread(id) {
             self.run(Command::SetRead(id, true), cx);
         }
         self.sync_article();
@@ -490,7 +527,7 @@ impl Reader {
         }
     }
 
-    fn is_unread(&self, id: EntryId) -> bool {
+    pub fn is_unread(&self, id: EntryId) -> bool {
         self.engine.library().entry(id).is_some_and(|entry| !entry.read)
     }
 
@@ -512,7 +549,7 @@ impl Reader {
     }
 
     /// `NetNewsWire`'s next unread: the next unread entry in this timeline,
-    /// else the first unread entry of the next source that has one.
+    /// else the first unread entry of the next feed that has one.
     pub fn next_unread(&mut self, cx: &mut Context<'_, Self>) {
         if let Some(id) = self.unread_after_selection() {
             self.select_entry(id, cx);
@@ -528,7 +565,7 @@ impl Reader {
         }
     }
 
-    /// Opens the next source in sidebar order that has unread entries and
+    /// Opens the next feed in sidebar order that has unread entries and
     /// selects its newest unread one. Returns whether there was one.
     fn next_unread_source(&mut self, cx: &mut Context<'_, Self>) -> bool {
         let library = self.engine.library();
@@ -540,18 +577,22 @@ impl Reader {
         let (before, after) = self.source_order.split_at(start);
         let unread = |id: &&SourceId| library.source(**id).is_some_and(|source| source.unread > 0);
         let Some(&source) = after.iter().chain(before).find(unread) else { return false };
-        let group = library.source(source).map(|source| source.kind.group());
-        if let Some(group) = group
-            && self.collapsed.remove(&group)
-        {
-            self.rebuild_sidebar();
-        }
-        self.set_filter(Filter::Source(source));
+        self.reveal_source(source, cx);
         if let Some(id) = self.entries.iter().copied().find(|id| self.is_unread(*id)) {
             self.select_entry(id, cx);
         }
-        cx.notify();
         true
+    }
+
+    /// Selects a feed in the sidebar, expanding its folder if needed.
+    pub fn reveal_source(&mut self, id: SourceId, cx: &mut Context<'_, Self>) {
+        let folder = self.engine.library().source(id).and_then(|source| source.folder);
+        if let Some(folder) = folder
+            && self.collapsed.remove(&folder)
+        {
+            self.rebuild_sidebar();
+        }
+        self.select_filter(Filter::Source(id), cx);
     }
 
     /// Space: page down through the article, then on to the next unread.
@@ -658,118 +699,98 @@ impl Reader {
         }
     }
 
-    /// The folder of the selected sidebar row.
-    fn selected_group(&self) -> Option<SourceGroup> {
+    /// The folder of the selected sidebar row: the folder itself, or the
+    /// folder a selected feed is in.
+    pub fn selected_folder(&self) -> Option<FolderId> {
         match self.filter {
-            Filter::Group(group) => Some(group),
-            Filter::Source(id) => {
-                self.engine.library().source(id).map(|source| source.kind.group())
-            }
+            Filter::Folder(id) => Some(id),
+            Filter::Source(id) => self.engine.library().source(id).and_then(|source| source.folder),
             Filter::All | Filter::Unread | Filter::Starred | Filter::Today => None,
         }
     }
 
-    pub fn set_collapsed(
-        &mut self,
-        group: SourceGroup,
-        collapse: bool,
-        cx: &mut Context<'_, Self>,
-    ) {
+    pub fn set_collapsed(&mut self, folder: FolderId, collapse: bool, cx: &mut Context<'_, Self>) {
         if collapse {
-            // A collapsing folder takes the selection of its hidden sources.
-            if self.selected_group() == Some(group) {
-                self.set_filter(Filter::Group(group));
+            // A collapsing folder takes the selection of its hidden feeds.
+            if matches!(self.filter, Filter::Source(_)) && self.selected_folder() == Some(folder) {
+                self.set_filter(Filter::Folder(folder));
             }
-            self.collapsed.insert(group);
+            self.collapsed.insert(folder);
         } else {
-            self.collapsed.remove(&group);
+            self.collapsed.remove(&folder);
         }
         self.rebuild_sidebar();
         cx.notify();
     }
 
-    pub fn toggle_folder(&mut self, group: SourceGroup, cx: &mut Context<'_, Self>) {
-        let collapse = !self.collapsed.contains(&group);
-        self.set_collapsed(group, collapse, cx);
+    pub fn toggle_folder(&mut self, folder: FolderId, cx: &mut Context<'_, Self>) {
+        let collapse = !self.collapsed.contains(&folder);
+        self.set_collapsed(folder, collapse, cx);
     }
 
     fn set_all_collapsed(&mut self, collapse: bool, cx: &mut Context<'_, Self>) {
-        for group in SourceGroup::ALL {
-            self.set_collapsed(group, collapse, cx);
+        let folders: Vec<FolderId> = self.engine.library().folders().map(|f| f.id).collect();
+        for folder in folders {
+            self.set_collapsed(folder, collapse, cx);
         }
+    }
+
+    /// Moves a feed into a folder, or to the top level, as dropped.
+    pub fn move_feed(
+        &mut self,
+        id: SourceId,
+        folder: Option<FolderId>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self.run(Command::MoveSource(id, folder), cx) {
+            if let Some(folder) = folder {
+                self.collapsed.remove(&folder);
+            }
+            self.rebuild_sidebar();
+        }
+        cx.notify();
     }
 
     pub fn refresh_all(&mut self, cx: &mut Context<'_, Self>) {
+        if self.engine.library().source_count() == 0 {
+            return;
+        }
         self.run(Command::Refresh(None), cx);
-        self.show("Refreshing all feeds…", false, cx);
+        cx.notify();
     }
 
-    fn remove_selected_source(&mut self, cx: &mut Context<'_, Self>) {
-        let Filter::Source(id) = self.filter else {
-            self.show("Select a feed in the sidebar to unsubscribe", true, cx);
-            return;
+    /// Delete: asks to confirm deleting the selected feed or folder.
+    fn delete_selected(&mut self, cx: &mut Context<'_, Self>) {
+        let deletion = match self.filter {
+            Filter::Source(id) => Deletion::Source(id),
+            Filter::Folder(id) => Deletion::Folder(id),
+            Filter::All | Filter::Unread | Filter::Starred | Filter::Today => return,
         };
-        let title =
-            self.engine.library().source(id).map(|source| source.title.clone()).unwrap_or_default();
-        if self.pending_removal != Some(id) {
-            self.pending_removal = Some(id);
-            self.show(format!("Press delete again to unsubscribe from {title}"), true, cx);
-            return;
-        }
-        self.pending_removal = None;
-        if self.run(Command::RemoveSource(id), cx) {
-            self.show(format!("Unsubscribed from {title}"), false, cx);
-        }
+        self.confirm_delete(deletion, cx);
     }
 
-    pub fn open_input(&mut self, cx: &mut Context<'_, Self>) {
-        self.input = Some(InputField::default());
-        self.status = None;
-        cx.notify();
-    }
-
-    /// Submits the add-source field.
-    fn submit_input(&mut self, cx: &mut Context<'_, Self>) {
-        let Some(field) = &mut self.input else { return };
-        if field.busy {
-            return;
-        }
-        match parse_input(&field.text) {
-            Ok(SourceInput::Source(kind)) => {
-                let title = kind.default_title();
-                let existing = self.engine.library().find_source(&kind);
-                if let Some(id) = existing {
-                    self.input = None;
-                    self.select_filter(Filter::Source(id), cx);
-                    self.show(format!("Already following {title}"), false, cx);
-                } else if self.run(Command::AddSource(kind.clone()), cx) {
-                    self.input = None;
-                    if let Some(id) = self.engine.library().find_source(&kind) {
-                        self.select_filter(Filter::Source(id), cx);
-                    }
-                    self.show(format!("Following {title}"), false, cx);
-                }
-            }
-            Ok(SourceInput::Opml { path }) => {
-                field.busy = true;
-                field.error = None;
-                Self::import_opml(expand_home(&path), cx);
-            }
-            Err(error) => field.error = Some(error.to_string()),
-        }
-        cx.notify();
-    }
-
-    /// Reads and parses an OPML file off the UI thread, then subscribes.
-    fn import_opml(path: PathBuf, cx: &mut Context<'_, Self>) {
-        let read = cx.background_executor().spawn(async move {
-            let bytes =
-                std::fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))?;
-            opml::parse(&bytes).map_err(|error| error.to_string())
+    /// Import Subscriptions: picks an OPML file, then reads and parses it
+    /// off the UI thread.
+    pub fn import_opml(cx: &mut Context<'_, Self>) {
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Import".into()),
         });
         cx.spawn(async move |this, cx| {
-            let result = read.await;
-            this.update(cx, |reader, cx| reader.finish_import(result, cx)).ok();
+            let path = match picked.await {
+                Ok(Ok(Some(paths))) => paths.into_iter().next(),
+                Ok(Err(error)) => {
+                    let message = format!("Couldn’t open the file picker: {error}");
+                    this.update(cx, |reader, cx| reader.show(message, true, cx)).ok();
+                    return;
+                }
+                Ok(Ok(None)) | Err(_) => None, // Cancelled.
+            };
+            let Some(path) = path else { return };
+            let read = cx.background_executor().spawn(async move { read_opml(&path) }).await;
+            this.update(cx, |reader, cx| reader.finish_import(read, cx)).ok();
         })
         .detach();
     }
@@ -781,60 +802,73 @@ impl Reader {
     ) {
         let import = match result {
             Ok(import) => import,
-            Err(error) => {
-                if let Some(field) = &mut self.input {
-                    field.busy = false;
-                    field.error = Some(error);
-                }
-                cx.notify();
-                return;
-            }
+            Err(error) => return self.show(error, true, cx),
         };
         let before = self.engine.library().source_count();
-        self.run(Command::Import(import.sources), cx);
+        self.run(Command::Import(import.feeds), cx);
         let added = self.engine.library().source_count() - before;
-        self.input = None;
-        let skipped = if import.skipped > 0 {
-            format!(", skipped {}", import.skipped)
-        } else {
-            String::new()
+        let mut message = match added {
+            0 => "You already follow every feed in that file.".to_owned(),
+            1 => "Imported 1 feed.".to_owned(),
+            _ => format!("Imported {added} feeds."),
         };
-        self.show(format!("Imported {added} new feeds{skipped}"), false, cx);
+        if import.skipped > 0 {
+            message = format!("{message} Skipped {} that were not valid.", import.skipped);
+        }
+        self.show(message, false, cx);
         cx.notify();
     }
 
-    /// Typing into the add-source field. Only active while it is open.
+    /// Export Subscriptions: writes OPML to a file the user picks.
+    pub fn export_opml(&mut self, cx: &mut Context<'_, Self>) {
+        let library = self.engine.library();
+        let count = library.source_count();
+        if count == 0 {
+            return self.show("There are no subscriptions to export.", true, cx);
+        }
+        let document = opml::export(library);
+        let dir =
+            dirs::document_dir().or_else(dirs::home_dir).unwrap_or_else(|| PathBuf::from("."));
+        let picked = cx.prompt_for_new_path(&dir, Some("Subscriptions.opml"));
+        cx.spawn(async move |this, cx| {
+            let path = match picked.await {
+                Ok(Ok(Some(path))) => path,
+                Ok(Err(error)) => {
+                    let message = format!("Couldn’t open the file picker: {error}");
+                    this.update(cx, |reader, cx| reader.show(message, true, cx)).ok();
+                    return;
+                }
+                Ok(Ok(None)) | Err(_) => return, // Cancelled.
+            };
+            let write = cx
+                .background_executor()
+                .spawn(async move { std::fs::write(&path, document).map(|()| path) })
+                .await;
+            let (message, is_error) = match write {
+                Ok(path) => (format!("Exported {count} feeds to {}.", path.display()), false),
+                Err(error) => (format!("Couldn’t export: {error}"), true),
+            };
+            this.update(cx, |reader, cx| reader.show(message, is_error, cx)).ok();
+        })
+        .detach();
+    }
+
+    /// Keys while a sheet or menu is open; they get every key first.
     fn on_key_down(
         &mut self,
         event: &KeyDownEvent,
         _window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let Some(field) = &mut self.input else { return };
-        let keystroke = &event.keystroke;
-        let modifiers = keystroke.modifiers;
-        let command = modifiers.control || modifiers.platform || modifiers.alt;
-        match keystroke.key.as_str() {
-            "escape" => self.input = None,
-            "enter" => self.submit_input(cx),
-            "backspace" if command => field.text.clear(),
-            "backspace" => {
-                field.text.pop();
+        if self.menu.is_some() {
+            self.menu_key(&event.keystroke.key, cx);
+            cx.stop_propagation();
+        } else if self.sheet.is_some() {
+            if self.sheet_key(&event.keystroke, cx) {
+                cx.stop_propagation();
             }
-            "v" if command => {
-                let pasted =
-                    cx.read_from_clipboard().and_then(|item| item.text()).unwrap_or_default();
-                push_bounded(&mut field.text, pasted.trim());
-            }
-            _ if command => return,
-            _ => {
-                let Some(typed) = keystroke.key_char.as_deref() else { return };
-                push_bounded(&mut field.text, typed);
-                field.error = None;
-            }
+            cx.notify();
         }
-        cx.stop_propagation();
-        cx.notify();
     }
 
     /// Registers every action handler on the root element.
@@ -875,23 +909,23 @@ impl Reader {
                 cx.listener(|this, _: &MarkAllReadAndNext, _, cx| this.mark_all_read_and_next(cx)),
             )
             .on_action(cx.listener(|this, _: &CollapseFolder, _, cx| {
-                if let Some(group) = this.selected_group() {
-                    this.set_collapsed(group, true, cx);
+                if let Some(folder) = this.selected_folder() {
+                    this.set_collapsed(folder, true, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &ExpandFolder, _, cx| {
-                if let Some(group) = this.selected_group() {
-                    this.set_collapsed(group, false, cx);
+                if let Some(folder) = this.selected_folder() {
+                    this.set_collapsed(folder, false, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &CollapseAll, _, cx| this.set_all_collapsed(true, cx)))
             .on_action(cx.listener(|this, _: &ExpandAll, _, cx| this.set_all_collapsed(false, cx)))
             .on_action(cx.listener(|this, _: &RefreshAll, _, cx| this.refresh_all(cx)))
-            .on_action(cx.listener(|this, _: &AddSource, _, cx| this.open_input(cx)))
-            .on_action(cx.listener(|this, _: &RemoveSource, _, cx| {
-                this.remove_selected_source(cx);
-                cx.notify();
+            .on_action(cx.listener(|this, _: &NewFeed, _, cx| this.open_add_feed(cx)))
+            .on_action(cx.listener(|this, _: &NewFolder, _, cx| {
+                this.open_name_sheet(crate::sheets::NameTarget::NewFolder, cx);
             }))
+            .on_action(cx.listener(|this, _: &DeleteSelected, _, cx| this.delete_selected(cx)))
             .on_action(
                 cx.listener(|this, _: &ShowToday, _, cx| this.select_filter(Filter::Today, cx)),
             )
@@ -905,19 +939,19 @@ impl Reader {
 
     /// The key context for the root element.
     pub fn key_context(&self) -> &'static str {
-        if self.input.is_some() { INPUT_CONTEXT } else { READER_CONTEXT }
+        if self.sheet.is_some() || self.menu.is_some() { MODAL_CONTEXT } else { READER_CONTEXT }
     }
 }
 
-fn push_bounded(text: &mut String, addition: &str) {
-    let room = INPUT_BYTES_MAX.saturating_sub(text.len());
-    text.push_str(truncated(addition, room));
-    assert!(text.len() <= INPUT_BYTES_MAX);
-}
-
-fn expand_home(path: &str) -> PathBuf {
-    match (path.strip_prefix("~/"), dirs::home_dir()) {
-        (Some(rest), Some(home)) => home.join(rest),
-        _ => PathBuf::from(path),
-    }
+/// Reads at most [`OPML_BYTES_MAX`] (plus one, to detect larger files) and
+/// parses it.
+fn read_opml(path: &Path) -> Result<opml::OpmlImport, String> {
+    let file = std::fs::File::open(path)
+        .map_err(|error| format!("Couldn’t open {}: {error}", path.display()))?;
+    let limit = u64::try_from(OPML_BYTES_MAX).unwrap_or(u64::MAX).saturating_add(1);
+    let mut bytes = Vec::new();
+    file.take(limit)
+        .read_to_end(&mut bytes)
+        .map_err(|error| format!("Couldn’t read {}: {error}", path.display()))?;
+    opml::parse(&bytes).map_err(|error| error.to_string())
 }

@@ -10,8 +10,11 @@ mod assets;
 mod clock;
 mod fetcher;
 mod images;
+mod menus;
+mod overlays;
 mod reader;
 mod rich_text;
+mod sheets;
 mod storage;
 mod telemetry;
 mod theme;
@@ -21,9 +24,8 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use buffer_core::engine::{Command, Engine};
+use buffer_core::engine::Engine;
 use buffer_core::journal::Journal;
-use buffer_core::source::SourceKind;
 use buffer_core::time::Clock as _;
 use gpui::{
     App, AppContext as _, Application, Bounds, TitlebarOptions, WindowBounds, WindowOptions, px,
@@ -69,19 +71,12 @@ fn data_dir() -> PathBuf {
 fn run() -> Result<(), String> {
     let dir = data_dir();
     let disk = FsDisk::open(dir.clone()).map_err(|error| format!("{}: {error}", dir.display()))?;
-    let (mut journal, recovery) = Journal::open(disk).map_err(|error| error.to_string())?;
+    let (journal, _recovery) = Journal::open(disk).map_err(|error| error.to_string())?;
 
+    // A first launch starts with no subscriptions; the window offers to add
+    // a feed or import an OPML file.
     let clock = SystemClock::default();
-    let mut engine = Engine::new(journal.replica().clone(), clock::seed(), clock.now());
-    if recovery.last_seq == 0 {
-        // First launch: follow the built-in sources.
-        for kind in SourceKind::builtins() {
-            let ops = engine
-                .command(Command::AddSource(kind), clock.now())
-                .map_err(|error| error.to_string())?;
-            journal.append(&ops).map_err(|error| error.to_string())?;
-        }
-    }
+    let engine = Engine::new(journal.replica().clone(), clock::seed(), clock.now());
 
     let persistence = Persistence::start(journal).map_err(|error| error.to_string())?;
     let (wake_sender, wake) = flume::bounded::<()>(1);
