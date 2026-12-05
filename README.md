@@ -17,6 +17,10 @@ A fast, keyboard-first RSS reader for the desktop, written in Rust on
   inline images. NetNewsWire's single-key shortcuts, context menus, sheets,
   drag-and-drop between folders, and light and dark themes. Where
   NetNewsWire has no such feature, neither does Buffer.
+- **NetNewsWire 7's glass look.** A floating, translucent sidebar; toolbars
+  of glass capsules floating over content that scrolls underneath; large
+  corner radii, soft selection, few separators, and capsule-shaped buttons
+  in sheets.
 - **A clean reading view.** Articles are converted once into a small
   structured model (headings, paragraphs, quotes, lists, code, links,
   images). No web view, no scripts, no trackers.
@@ -44,8 +48,21 @@ Mesa's `lavapipe` works on a Wayland compositor.
 |-------------------|------------------------------------------------------------------------|
 | `BUFFER_DATA_DIR` | Where the library lives. Default: the platform data dir + `/buffer`.   |
 | `BUFFER_THEME`    | `light` or `dark` overrides the system appearance.                     |
+| `BUFFER_BLUR`     | `on` or `off` overrides whether the sidebar is translucent (see below). |
 | `RUST_LOG`        | Log filter for stderr, e.g. `info` or `buffer=debug`. Default: `warn`. |
 | `BUFFER_OTEL`     | `stdout` exports OpenTelemetry traces and metrics to stdout. Default: off. |
+
+### Glass and compositor blur
+
+The sidebar is glass: it shows the desktop behind the window, blurred,
+where the compositor can blur. macOS always can. On Linux, Buffer asks the
+Wayland compositor for KDE's `org_kde_kwin_blur_manager` at launch (KWin
+has it) and also trusts Hyprland, which blurs every translucent window.
+Everywhere else (GNOME, Sway, X11) nothing would blur the desktop, so the
+window stays opaque and the sidebar is a frosted tint instead: unblurred
+wallpaper behind text would be unreadable. Menus, sheets, and toolbar
+capsules are always opaque, because nothing in a window can blur what is
+under it. None of this samples pixels, so it costs no frame time.
 
 ### Keys
 
@@ -154,7 +171,8 @@ have no representation, and only `http`, `https`, and `mailto` links
 survive.
 
 **The UI** (`buffer-app/src/reader.rs` for state and keys, `view.rs` for
-rendering, `theme.rs` for NetNewsWire's palettes) uses `uniform_list` for
+rendering, `theme.rs` for NetNewsWire's palettes and radii, `glass.rs` for
+the floating surfaces, `backdrop.rs` for blur detection) uses `uniform_list` for
 the timeline and a virtualized `list` for the article, so only visible rows
 and paragraphs are laid out. Timeline titles and summaries are wrapped with
 GPUI's text shaper and cut at real line breaks, so they end on a word with
@@ -191,8 +209,11 @@ recording is a no-op. With `BUFFER_OTEL=stdout`, batching exporters on
 their own threads write spans (`fetch`, `journal.append`,
 `journal.compact`, `engine.command`) and metrics (`buffer.fetches` by
 outcome, `buffer.entries_added`, `buffer.journal.bytes`,
-`buffer.journal.compactions`, `buffer.commands` by command) to stdout,
-flushed on quit.
+`buffer.journal.compactions`, `buffer.commands` by command, and the UI
+thread's `buffer.ui.frame` and `buffer.ui.startup` times) to stdout,
+flushed on quit. `RUST_LOG=buffer::frame=trace` prints every frame's time
+(render, layout, and paint) and the time to the first frame, for
+benchmarking a change.
 
 ## Testing: deterministic simulation
 
