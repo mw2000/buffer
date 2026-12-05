@@ -1,26 +1,46 @@
-//! Colours and fonts, modelled on `NetNewsWire`'s light and dark appearances.
+//! Colours, fonts, and shapes, modelled on `NetNewsWire` 7's Liquid Glass
+//! look in light and dark mode.
 //!
-//! The values were sampled from `NetNewsWire` 7 screenshots. The window
-//! follows the system appearance; `BUFFER_THEME=light|dark` overrides it.
+//! The colours were sampled from `NetNewsWire` 7 screenshots on macOS 26. The
+//! window follows the system appearance; `BUFFER_THEME=light|dark` overrides
+//! it. The sidebar is glass: translucent over a compositor's blur, or a
+//! frosted opaque tint when nothing blurs (see `backdrop`).
 
-use gpui::{Hsla, Rgba, WindowAppearance, rgb};
+use gpui::{Hsla, Rgba, WindowAppearance, rgb, rgba};
+
+use crate::backdrop::Backdrop;
 
 /// Every colour the UI uses.
 #[derive(Clone, Copy, Debug)]
 pub struct Theme {
-    /// Sidebar background.
+    /// The window behind the floating sidebar.
+    pub chrome: Hsla,
+    /// The sidebar's glass.
     pub sidebar: Hsla,
+    /// The hairline edge of glass surfaces.
+    pub rim: Hsla,
     /// Timeline and article background.
     pub pane: Hsla,
-    /// Toolbar, menus, the add-source sheet.
-    pub elevated: Hsla,
+    /// Capsules, menus, sheets, and the status toast. Opaque: nothing in
+    /// the window can blur what is under them, and unblurred text showing
+    /// through would hurt legibility.
+    pub glass: Hsla,
+    /// Soft shadows under floating glass.
+    pub shadow: Hsla,
+    /// The dimmed window behind a sheet.
+    pub scrim: Hsla,
     /// Sidebar row text.
     pub sidebar_text: Hsla,
     /// Unread counts and section headers.
     pub sidebar_dim: Hsla,
-    /// The selected sidebar row's background.
+    /// The selected sidebar row: a soft tint, not the accent.
     pub sidebar_selected: Hsla,
+    /// Rows and buttons under the pointer.
     pub hover: Hsla,
+    /// Buttons being pressed.
+    pub pressed: Hsla,
+    /// Secondary push buttons.
+    pub control: Hsla,
     /// Timeline titles.
     pub title: Hsla,
     /// Summaries, feed names, dates.
@@ -36,7 +56,10 @@ pub struct Theme {
     pub article_feed: Hsla,
     pub dateline: Hsla,
     pub link: Hsla,
+    /// Rules inside articles and the article header.
     pub rule: Hsla,
+    /// The hairline between the timeline and the article.
+    pub divider: Hsla,
     pub code_bg: Hsla,
     pub quote_bar: Hsla,
     pub danger: Hsla,
@@ -48,36 +71,65 @@ pub struct Theme {
     pub icon: Hsla,
 }
 
+/// Corner radii and insets of the glass surfaces, in points.
+pub mod shape {
+    /// The floating sidebar's corners.
+    pub const SIDEBAR_RADIUS: f32 = 18.0;
+    /// The gap between the sidebar and the window's edges.
+    pub const SIDEBAR_INSET: f32 = 8.0;
+    /// Selected timeline rows and article code blocks.
+    pub const ROW_RADIUS: f32 = 12.0;
+    /// Selected sidebar rows and menu items.
+    pub const ITEM_RADIUS: f32 = 8.0;
+    /// Context menus.
+    pub const MENU_RADIUS: f32 = 14.0;
+    /// Sheets.
+    pub const SHEET_RADIUS: f32 = 22.0;
+    /// Text fields and lists inside sheets.
+    pub const FIELD_RADIUS: f32 = 9.0;
+}
+
 fn color(value: Rgba) -> Hsla {
     value.into()
 }
 
 impl Theme {
-    /// The theme for the window's appearance, unless `BUFFER_THEME` says otherwise.
-    pub fn for_appearance(appearance: WindowAppearance) -> Self {
-        match std::env::var("BUFFER_THEME").as_deref() {
-            Ok("dark") => return Self::dark(),
-            Ok("light") => return Self::light(),
-            _ => {}
+    /// The theme for the window's appearance, unless `BUFFER_THEME` says
+    /// otherwise, with glass suited to the backdrop.
+    pub fn for_appearance(appearance: WindowAppearance, backdrop: Backdrop) -> Self {
+        let dark = match std::env::var("BUFFER_THEME").as_deref() {
+            Ok("dark") => true,
+            Ok("light") => false,
+            _ => matches!(appearance, WindowAppearance::Dark | WindowAppearance::VibrantDark),
+        };
+        let mut theme = if dark { Self::dark() } else { Self::light() };
+        if backdrop == Backdrop::Blurred {
+            // Translucent enough to show the blurred desktop, opaque enough
+            // to keep the sidebar's text above 4.5:1 over any wallpaper.
+            theme.sidebar = theme.sidebar.opacity(0.74);
+            theme.chrome = theme.chrome.opacity(0.55);
         }
-        match appearance {
-            WindowAppearance::Dark | WindowAppearance::VibrantDark => Self::dark(),
-            WindowAppearance::Light | WindowAppearance::VibrantLight => Self::light(),
-        }
+        theme
     }
 
     fn light() -> Self {
         Self {
-            sidebar: color(rgb(0x00F8_F7F7)),
+            chrome: color(rgb(0x00F0_F0F0)),
+            sidebar: color(rgb(0x00F8_F8F9)),
+            rim: color(rgba(0x0000_0012)),
             pane: color(rgb(0x00FF_FFFF)),
-            elevated: color(rgb(0x00FF_FFFF)),
+            glass: color(rgb(0x00F9_F9F9)),
+            shadow: color(rgba(0x0000_001F)),
+            scrim: color(rgba(0x0000_001A)),
             sidebar_text: color(rgb(0x004A_4B4B)),
             sidebar_dim: color(rgb(0x0077_787A)),
-            sidebar_selected: color(rgb(0x00E3_E5EC)),
-            hover: color(rgb(0x00EF_EFF1)),
+            sidebar_selected: color(rgba(0x1E28_5013)),
+            hover: color(rgba(0x0000_000B)),
+            pressed: color(rgba(0x0000_0017)),
+            control: color(rgba(0x0000_000F)),
             title: color(rgb(0x0026_2626)),
             secondary: color(rgb(0x0080_8080)),
-            selection: color(rgb(0x0021_54C9)),
+            selection: color(rgb(0x0021_54CA)),
             on_selection: color(rgb(0x00FF_FFFF)),
             on_selection_dim: color(rgb(0x00D5_DFF5)),
             unread_dot: color(rgb(0x002E_6AE5)),
@@ -86,26 +138,33 @@ impl Theme {
             article_feed: color(rgb(0x0033_3333)),
             dateline: color(rgb(0x007F_7F7F)),
             link: color(rgb(0x002D_69E6)),
-            rule: color(rgb(0x00E5_E5E5)),
-            code_bg: color(rgb(0x00EE_EEEE)),
+            rule: color(rgb(0x00E8_E8E8)),
+            divider: color(rgb(0x00E6_E6E6)),
+            code_bg: color(rgb(0x00F2_F2F4)),
             quote_bar: color(rgb(0x00D0_D0D0)),
             danger: color(rgb(0x00D9_3A2B)),
             icon_today: color(rgb(0x00F0_8632)),
             icon_star: color(rgb(0x00F2_C853)),
             icon_folder: color(rgb(0x002C_69E6)),
-            icon: color(rgb(0x0055_5555)),
+            icon: color(rgb(0x0040_4040)),
         }
     }
 
     fn dark() -> Self {
         Self {
-            sidebar: color(rgb(0x0016_1515)),
+            chrome: color(rgb(0x001B_1B1B)),
+            sidebar: color(rgb(0x0015_1516)),
+            rim: color(rgba(0xFFFF_FF1A)),
             pane: color(rgb(0x001E_1E1E)),
-            elevated: color(rgb(0x0028_2828)),
+            glass: color(rgb(0x002A_2A2B)),
+            shadow: color(rgba(0x0000_0073)),
+            scrim: color(rgba(0x0000_0040)),
             sidebar_text: color(rgb(0x00E7_E7E7)),
             sidebar_dim: color(rgb(0x0092_9294)),
-            sidebar_selected: color(rgb(0x002E_2F33)),
-            hover: color(rgb(0x0026_2626)),
+            sidebar_selected: color(rgba(0xFFFF_FF14)),
+            hover: color(rgba(0xFFFF_FF0D)),
+            pressed: color(rgba(0xFFFF_FF1C)),
+            control: color(rgba(0xFFFF_FF1F)),
             title: color(rgb(0x00DD_DDDD)),
             secondary: color(rgb(0x009A_9A9A)),
             selection: color(rgb(0x004E_78C1)),
@@ -117,14 +176,15 @@ impl Theme {
             article_feed: color(rgb(0x006D_9DED)),
             dateline: color(rgb(0x008F_8F8F)),
             link: color(rgb(0x006C_9CED)),
-            rule: color(rgb(0x0035_3535)),
-            code_bg: color(rgb(0x0033_3333)),
+            rule: color(rgb(0x0033_3333)),
+            divider: color(rgb(0x0000_0000)),
+            code_bg: color(rgb(0x002C_2C2E)),
             quote_bar: color(rgb(0x0050_5050)),
             danger: color(rgb(0x00FF_6B5E)),
             icon_today: color(rgb(0x00F0_8632)),
             icon_star: color(rgb(0x00F2_C853)),
             icon_folder: color(rgb(0x006C_9CEE)),
-            icon: color(rgb(0x00B8_B8B8)),
+            icon: color(rgb(0x00D0_D0D0)),
         }
     }
 }

@@ -5,23 +5,31 @@ use std::time::Instant;
 
 use buffer_core::article::{Block, ListMarker};
 use buffer_core::library::{Entry, EntryId, FolderId, Source, View as Filter};
+use buffer_core::limits::ENTRIES_MAX;
 use buffer_core::time::{Clock as _, Timestamp};
 use gpui::{
     AnyElement, ClickEvent, Context, Font, FontWeight, Hsla, ImageSource, IntoElement, MouseButton,
     MouseDownEvent, ParentElement, Pixels, Render, SharedString, Stateful, Styled, TextRun, Window,
-    div, font, img, list, prelude::*, px, retain_all, svg, uniform_list,
+    div, font, img, list, point, prelude::*, px, retain_all, svg, uniform_list,
 };
 
+use crate::glass::{self, Elevation};
 use crate::images::favicon_url;
 use crate::menus::MenuTarget;
 use crate::overlays::button;
 use crate::reader::{ARTICLE_TAIL, DraggedFeed, Reader, SidebarRow};
 use crate::rich_text;
-use crate::theme::{MONO, SANS, Theme};
+use crate::theme::{MONO, SANS, Theme, shape};
 
-const SIDEBAR_WIDTH: f32 = 236.0;
+/// The sidebar column, including the inset around its floating panel.
+const SIDEBAR_WIDTH: f32 = 236.0 + 2.0 * shape::SIDEBAR_INSET;
 const TIMELINE_WIDTH: f32 = 380.0;
+/// The floating toolbars' band; content scrolls underneath it.
 const TOOLBAR_HEIGHT: f32 = 52.0;
+/// The fade under a floating toolbar reaches a little below it.
+const TOOLBAR_FADE: f32 = TOOLBAR_HEIGHT + 14.0;
+const TOOL_SIZE: f32 = 30.0;
+const SIDEBAR_ROW_HEIGHT: f32 = 30.0;
 const READING_WIDTH: f32 = 680.0;
 
 /// Timeline rows: `NetNewsWire`'s cell, at a fixed height so the list
@@ -34,6 +42,8 @@ const ROW_LINE_HEIGHT: f32 = 17.0;
 const ROW_ICON: f32 = 32.0;
 /// The unread dot's column, left of the icon.
 const ROW_DOT_COLUMN: f32 = 22.0;
+/// The gap between a timeline row's rounded cell and the pane's edges.
+const ROW_INSET: f32 = 8.0;
 const ROW_PADDING_RIGHT: f32 = 14.0;
 const ROW_ICON_GAP: f32 = 10.0;
 
@@ -49,7 +59,7 @@ impl Render for Reader {
             .relative()
             .size_full()
             .flex()
-            .bg(theme.pane)
+            .bg(theme.chrome)
             .text_color(theme.title)
             .font_family(SANS)
             .text_size(px(13.0));
@@ -67,14 +77,10 @@ impl Render for Reader {
 impl Render for DraggedFeed {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<'_, Self>) -> impl IntoElement {
         let theme = self.theme;
-        div()
-            .px_2()
+        glass::surface(&theme, theme.glass, Elevation::Menu)
+            .px_3()
             .py_1()
-            .rounded_md()
-            .bg(theme.elevated)
-            .border_1()
-            .border_color(theme.rule)
-            .shadow_md()
+            .rounded(px(shape::ITEM_RADIUS))
             .font_family(SANS)
             .text_size(px(13.0))
             .text_color(theme.sidebar_text)
@@ -83,6 +89,22 @@ impl Render for DraggedFeed {
 }
 
 impl Reader {
+    /// Scrolls timeline row `index` to just under the floating header,
+    /// unless it is already fully in view. GPUI's `scroll_to_item` misplaces
+    /// rows in a list with padding, so the offset is set directly.
+    pub fn reveal_row(&self, index: usize) {
+        assert!(index < ENTRIES_MAX);
+        let state = self.entry_scroll.0.borrow();
+        let handle = &state.base_handle;
+        let row_top = ROW_HEIGHT * f32::from(u16::try_from(index).unwrap_or(u16::MAX));
+        let offset = -f32::from(handle.offset().y);
+        let visible = f32::from(handle.bounds().size.height) - TOOLBAR_HEIGHT - ROW_INSET;
+        let in_view = row_top >= offset && row_top + ROW_HEIGHT <= offset + visible;
+        if index == 0 || !in_view {
+            handle.set_offset(point(px(0.0), px(-row_top)));
+        }
+    }
+
     /// The article pane with nothing selected: `NetNewsWire`'s "No
     /// Selection", or, with no subscriptions yet, a welcome with the two
     /// ways to start.
@@ -148,17 +170,20 @@ impl Reader {
             this.open_menu(MenuTarget::AddButton, event.position(), cx);
         });
         let has_feeds = self.engine.library().source_count() > 0;
-        div()
-            .w(px(SIDEBAR_WIDTH))
-            .flex_none()
-            .h_full()
+        let panel = glass::surface(&theme, theme.sidebar, Elevation::Resting)
+            .size_full()
             .flex()
             .flex_col()
-            .bg(theme.sidebar)
-            .border_r_1()
-            .border_color(theme.rule)
+            .overflow_hidden()
+            .rounded(px(shape::SIDEBAR_RADIUS));
+        let panel = panel
             .child(
-                toolbar(&theme)
+                div()
+                    .h(px(TOOLBAR_HEIGHT))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .px_3()
                     .justify_end()
                     .gap_1()
                     .when(has_feeds, |bar| {
@@ -178,7 +203,7 @@ impl Reader {
                     .flex_1()
                     .overflow_y_scroll()
                     .px_2()
-                    .pb_2()
+                    .pb_3()
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener(|this, event: &MouseDownEvent, _, cx| {
@@ -195,7 +220,8 @@ impl Reader {
                     .text_color(theme.sidebar_dim)
                     .one_line()
                     .child(summary)
-            }))
+            }));
+        div().w(px(SIDEBAR_WIDTH)).flex_none().h_full().p(px(shape::SIDEBAR_INSET)).child(panel)
     }
 
     /// `NetNewsWire` shows progress at the foot of the sidebar only while
@@ -220,8 +246,8 @@ impl Reader {
                 let heading = div()
                     .id(("heading", index))
                     .px_2()
-                    .pt_3()
-                    .pb_1()
+                    .pt(px(14.0))
+                    .pb(px(4.0))
                     .text_size(px(11.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme.sidebar_dim)
@@ -229,6 +255,7 @@ impl Reader {
                 // The Feeds heading takes feeds dropped out of their folder.
                 return if label == "Feeds" {
                     heading
+                        .rounded(px(shape::ITEM_RADIUS))
                         .drag_over::<DraggedFeed>(move |style, _, _, _| style.bg(theme.hover))
                         .on_drop(cx.listener(|this, feed: &DraggedFeed, _, cx| {
                             this.move_feed(feed.id, None, cx);
@@ -274,14 +301,13 @@ impl Reader {
             .flex()
             .items_center()
             .gap(px(7.0))
-            .h(px(28.0))
+            .h(px(SIDEBAR_ROW_HEIGHT))
             .pl(indent)
-            .pr_2()
-            .rounded_md()
+            .pr(px(10.0))
+            .rounded(px(shape::ITEM_RADIUS))
             .cursor_pointer()
             .text_color(theme.sidebar_text)
             .when(selected, |row| row.bg(theme.sidebar_selected))
-            .when(!selected, |row| row.hover(|row| row.bg(theme.hover)))
             .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                 if event.standard_click() {
                     this.select_filter(filter, cx);
@@ -389,10 +415,16 @@ impl Reader {
                 }),
             )
             .track_scroll(self.entry_scroll.clone())
+            // GPUI 0.2's uniform list offsets its items by twice the top and
+            // bottom padding, so half of each gives the toolbar's clearance.
+            .pt(px(TOOLBAR_HEIGHT / 2.0))
+            .pb(px(ROW_INSET / 2.0))
             .flex_1()
             .into_any_element()
         };
+        // The list fills the pane and scrolls under the floating header.
         div()
+            .relative()
             .w(px(TIMELINE_WIDTH))
             .flex_none()
             .h_full()
@@ -400,10 +432,13 @@ impl Reader {
             .flex_col()
             .bg(theme.pane)
             .border_r_1()
-            .border_color(theme.rule)
+            .border_color(theme.divider)
+            .child(body)
+            .child(glass::fade(&theme, TOOLBAR_FADE))
             .child(
-                toolbar(&theme)
-                    .pl(px(ROW_DOT_COLUMN))
+                floating_toolbar()
+                    .pl(px(ROW_INSET + ROW_DOT_COLUMN))
+                    .pr(px(ROW_INSET + 4.0))
                     .child(
                         div()
                             .flex_1()
@@ -423,15 +458,14 @@ impl Reader {
                                     .child(format!("{unread} unread")),
                             ),
                     )
-                    .child(tool(
+                    .child(glass::capsule(&theme).child(tool(
                         &theme,
                         "mark-all-read",
                         "mark-all-read.svg",
                         theme.icon,
                         Box::new(mark_all),
-                    )),
+                    ))),
             )
-            .child(body)
     }
 
     fn filter_title(&self) -> String {
@@ -486,7 +520,8 @@ impl Reader {
         cx: &mut Context<'_, Self>,
     ) -> Stateful<gpui::Div> {
         let theme = self.theme;
-        let row = div().id(("entry", index)).h(px(ROW_HEIGHT)).w_full().px(px(4.0)).py(px(2.0));
+        let row =
+            div().id(("entry", index)).h(px(ROW_HEIGHT)).w_full().px(px(ROW_INSET)).py(px(2.0));
         let library = self.engine.library();
         let Some(entry) = self.entries.get(index).and_then(|id| library.entry(*id)) else {
             return row;
@@ -516,13 +551,12 @@ impl Reader {
         let cell = div()
             .size_full()
             .flex()
-            .rounded_lg()
+            .rounded(px(shape::ROW_RADIUS))
             .pt(px(6.0))
             .pb(px(8.0))
             .pr(px(ROW_PADDING_RIGHT))
             .cursor_pointer()
             .when(selected, |cell| cell.bg(theme.selection))
-            .when(!selected, |cell| cell.hover(|cell| cell.bg(theme.hover)))
             .child(
                 div().w(px(ROW_DOT_COLUMN)).flex_none().flex().justify_center().pt(px(5.0)).child(
                     div().size(px(8.0)).rounded_full().when(!entry.read, |dot| {
@@ -608,30 +642,30 @@ impl Reader {
     fn render_detail(&self, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let theme = self.theme;
         let entry = self.selected.and_then(|id| self.engine.library().entry(id));
-        let pane = div()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .flex()
-            .flex_col()
-            .bg(theme.pane)
-            .child(self.render_detail_toolbar(entry, cx));
-        let Some(entry) = entry else {
-            return pane.child(self.render_empty_detail(cx));
-        };
-        // One image cache per article: switching articles drops the last
-        // article's decoded images.
-        pane.child(
-            div().flex_1().min_h_0().image_cache(retain_all(("article", entry.id.0))).child(
-                list(
-                    self.article.clone(),
-                    cx.processor(|this, index: usize, _window, cx| {
-                        this.render_article_item(index, cx)
-                    }),
+        let pane = div().relative().flex_1().min_w_0().h_full().flex().flex_col().bg(theme.pane);
+        let content = match entry {
+            None => self.render_empty_detail(cx),
+            // One image cache per article: switching articles drops the
+            // last article's decoded images.
+            Some(entry) => div()
+                .flex_1()
+                .min_h_0()
+                .image_cache(retain_all(("article", entry.id.0)))
+                .child(
+                    list(
+                        self.article.clone(),
+                        cx.processor(|this, index: usize, _window, cx| {
+                            this.render_article_item(index, cx)
+                        }),
+                    )
+                    .pt(px(TOOLBAR_HEIGHT))
+                    .size_full(),
                 )
-                .size_full(),
-            ),
-        )
+                .into_any_element(),
+        };
+        pane.child(content)
+            .when(entry.is_some(), |pane| pane.child(glass::fade(&theme, TOOLBAR_FADE)))
+            .child(self.render_detail_toolbar(entry, cx))
     }
 
     fn render_detail_toolbar(
@@ -653,21 +687,30 @@ impl Reader {
         let next = cx.listener(|this, _: &ClickEvent, _, cx| this.next_unread(cx));
         let comments = cx.listener(|this, _: &ClickEvent, _, cx| this.open_selected(true, cx));
         let open = cx.listener(|this, _: &ClickEvent, _, cx| this.open_selected(false, cx));
-        toolbar(&theme)
-            .gap_1()
-            .child(tool(
-                &theme,
-                "toggle-read",
-                read_icon,
-                enabled(theme.icon),
-                Box::new(toggle_read),
-            ))
-            .child(tool(&theme, "star", star_icon, enabled(star_color), Box::new(star)))
-            .child(tool(&theme, "next-unread", "next-unread.svg", theme.icon, Box::new(next)))
-            .when(has_comments, |bar| {
-                bar.child(tool(&theme, "comments", "comments.svg", theme.icon, Box::new(comments)))
-            })
-            .child(tool(&theme, "open", "compass.svg", enabled(theme.icon), Box::new(open)))
+        // `NetNewsWire` groups the article commands in one capsule at the
+        // pane's leading edge.
+        floating_toolbar().px(px(12.0)).child(
+            glass::capsule(&theme)
+                .child(tool(
+                    &theme,
+                    "toggle-read",
+                    read_icon,
+                    enabled(theme.icon),
+                    Box::new(toggle_read),
+                ))
+                .child(tool(&theme, "star", star_icon, enabled(star_color), Box::new(star)))
+                .child(tool(&theme, "next-unread", "next-unread.svg", theme.icon, Box::new(next)))
+                .when(has_comments, |bar| {
+                    bar.child(tool(
+                        &theme,
+                        "comments",
+                        "comments.svg",
+                        theme.icon,
+                        Box::new(comments),
+                    ))
+                })
+                .child(tool(&theme, "open", "compass.svg", enabled(theme.icon), Box::new(open))),
+        )
     }
 
     fn render_article_item(&self, index: usize, cx: &mut Context<'_, Self>) -> AnyElement {
@@ -790,13 +833,12 @@ impl Reader {
         div().absolute().bottom_5().left_0().right_0().flex().justify_center().child(
             div()
                 .id("status")
-                .px_4()
+                .px_5()
                 .py_2()
-                .rounded_lg()
-                .bg(theme.elevated)
+                .rounded_full()
+                .bg(theme.glass)
                 .border_1()
-                .border_color(theme.rule)
-                .shadow_md()
+                .border_color(theme.rim)
                 .text_color(color)
                 .cursor_pointer()
                 .on_click(cx.listener(|this, _, _, cx| {
@@ -856,7 +898,7 @@ fn clamp_lines(
 ) -> (String, usize) {
     assert!(lines_max >= 1);
     let width = TIMELINE_WIDTH
-        - 8.0 // The row's horizontal padding.
+        - 2.0 * ROW_INSET
         - ROW_DOT_COLUMN
         - ROW_ICON
         - ROW_ICON_GAP
@@ -895,15 +937,9 @@ fn clamp_lines(
     (format!("{kept}…"), lines_max)
 }
 
-fn toolbar(theme: &Theme) -> gpui::Div {
-    div()
-        .h(px(TOOLBAR_HEIGHT))
-        .flex_none()
-        .flex()
-        .items_center()
-        .px_3()
-        .border_b_1()
-        .border_color(theme.rule)
+/// A toolbar floating over the top of its pane's content.
+fn floating_toolbar() -> gpui::Div {
+    div().absolute().top_0().left_0().right_0().h(px(TOOLBAR_HEIGHT)).flex().items_center()
 }
 
 fn tool(
@@ -915,15 +951,16 @@ fn tool(
 ) -> impl IntoElement {
     div()
         .id(id)
-        .size(px(30.0))
+        .size(px(TOOL_SIZE))
         .flex()
         .items_center()
         .justify_center()
-        .rounded_md()
+        .rounded_full()
         .cursor_pointer()
         .hover(|button| button.bg(theme.hover))
+        .active(|button| button.bg(theme.pressed))
         .on_click(on_click)
-        .child(icon_svg(icon, 18.0, color))
+        .child(icon_svg(icon, 17.0, color))
 }
 
 fn icon_svg(name: &'static str, size: f32, color: Hsla) -> AnyElement {
@@ -1030,8 +1067,8 @@ fn render_block(index: usize, block: &Block, theme: &Theme) -> AnyElement {
         }
         Block::Code(code) => div()
             .mb_4()
-            .p_3()
-            .rounded_md()
+            .p_4()
+            .rounded(px(shape::ITEM_RADIUS))
             .bg(theme.code_bg)
             .text_color(theme.article_body)
             .font_family(MONO)

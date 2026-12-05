@@ -7,9 +7,11 @@
 #![allow(unreachable_pub, reason = "a binary exports nothing; `pub` marks module interfaces")]
 
 mod assets;
+mod backdrop;
 mod clock;
 mod fetcher;
 mod frames;
+mod glass;
 mod images;
 mod menus;
 mod overlays;
@@ -35,6 +37,7 @@ use gpui::{
 };
 
 use crate::assets::Assets;
+use crate::backdrop::Backdrop;
 use crate::clock::SystemClock;
 use crate::fetcher::HttpFetcher;
 use crate::frames::Frames;
@@ -85,10 +88,12 @@ fn run(launched: Instant) -> Result<(), String> {
     let persistence = Persistence::start(journal).map_err(|error| error.to_string())?;
     let (wake_sender, wake) = flume::bounded::<()>(1);
     let fetcher = HttpFetcher::start(&wake_sender).map_err(|error| error.to_string())?;
+    let backdrop = Backdrop::detect();
     let images = ImageClient::start().map_err(|error| error.to_string())?;
 
     let application = Application::new().with_assets(Assets).with_http_client(Arc::new(images));
     application.run(move |cx: &mut App| {
+        cx.set_global(backdrop);
         reader::bind_keys(cx);
         cx.on_action(|_: &Quit, cx| cx.quit());
         cx.on_window_closed(|cx| {
@@ -104,6 +109,7 @@ fn run(launched: Instant) -> Result<(), String> {
             titlebar: Some(TitlebarOptions { title: Some("Buffer".into()), ..Default::default() }),
             app_id: Some("buffer".to_owned()),
             window_min_size: Some(size(px(900.0), px(500.0))),
+            window_background: backdrop.window_background(),
             ..Default::default()
         };
         let opened = cx.open_window(options, |window, cx| {

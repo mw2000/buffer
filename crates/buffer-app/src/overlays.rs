@@ -6,16 +6,18 @@ use gpui::{
     SharedString, Stateful, Styled, anchored, deferred, div, prelude::*, px,
 };
 
+use crate::glass::{self, Elevation};
 use crate::menus::MenuItem;
 use crate::reader::Reader;
 use crate::sheets::{AddFeedField, Deletion, NameTarget, Sheet};
-use crate::theme::Theme;
+use crate::theme::{Theme, shape};
 
 const SHEET_WIDTH: f32 = 460.0;
 const FIELD_LABEL_WIDTH: f32 = 64.0;
 /// The folder list scrolls past this height.
 const FOLDER_LIST_HEIGHT_MAX: f32 = 140.0;
 const MENU_WIDTH: f32 = 248.0;
+const CONTROL_HEIGHT: f32 = 30.0;
 
 impl Reader {
     /// The open sheet, centred near the top of the window over a dimmed
@@ -36,20 +38,16 @@ impl Reader {
             .flex_col()
             .items_center()
             .pt(px(96.0))
-            .bg(gpui::black().opacity(0.25))
+            .bg(theme.scrim)
             .occlude()
             .child(
-                div()
+                glass::surface(&theme, theme.glass, Elevation::Sheet)
                     .w(px(SHEET_WIDTH))
-                    .p_5()
-                    .rounded_xl()
-                    .bg(theme.elevated)
-                    .border_1()
-                    .border_color(theme.rule)
-                    .shadow_lg()
+                    .p_6()
+                    .rounded(px(shape::SHEET_RADIUS))
                     .flex()
                     .flex_col()
-                    .gap_3()
+                    .gap_4()
                     .child(body),
             )
     }
@@ -115,9 +113,9 @@ impl Reader {
                 .flex()
                 .items_center()
                 .gap_2()
-                .h(px(24.0))
+                .h(px(26.0))
                 .px_2()
-                .rounded_md()
+                .rounded(px(shape::ITEM_RADIUS - 2.0))
                 .cursor_pointer()
                 .when(chosen, |row| row.bg(theme.selection).text_color(theme.on_selection))
                 .when(!chosen, |row| row.hover(|row| row.bg(theme.hover)))
@@ -131,10 +129,10 @@ impl Reader {
             .max_h(px(FOLDER_LIST_HEIGHT_MAX))
             .overflow_y_scroll()
             .p_1()
-            .rounded_md()
-            .border_1()
-            .border_color(if focused { theme.unread_dot } else { theme.rule })
-            .bg(theme.pane)
+            .rounded(px(shape::FIELD_RADIUS))
+            .border_2()
+            .border_color(if focused { theme.unread_dot } else { gpui::transparent_black() })
+            .bg(theme.control)
             .children(rows)
             .into_any_element()
     }
@@ -220,18 +218,19 @@ impl Reader {
         let theme = self.theme;
         let Some(menu) = &self.menu else { return div().into_any_element() };
         let items = menu.items.iter().enumerate().map(|(index, item)| match item {
-            MenuItem::Separator => div().my_1().mx_2().h(px(1.0)).bg(theme.rule).into_any_element(),
+            MenuItem::Separator => {
+                div().my(px(5.0)).mx_3().h(px(1.0)).bg(theme.rule).into_any_element()
+            }
             MenuItem::Action(label, action) => {
                 let highlighted = menu.highlighted == Some(index);
                 let action = action.clone();
                 div()
                     .id(("menu-item", index))
-                    .h(px(24.0))
-                    .px_3()
-                    .mx_1()
+                    .h(px(26.0))
+                    .px(px(10.0))
                     .flex()
                     .items_center()
-                    .rounded_md()
+                    .rounded(px(shape::ITEM_RADIUS))
                     .cursor_pointer()
                     .when(highlighted, |row| row.bg(theme.selection).text_color(theme.on_selection))
                     .hover(|row| row.bg(theme.selection).text_color(theme.on_selection))
@@ -250,15 +249,11 @@ impl Reader {
             .on_mouse_down(MouseButton::Right, cx.listener(Self::close_menu))
             .child(deferred(
                 anchored().position(menu.position).snap_to_window().child(
-                    div()
+                    glass::surface(&theme, theme.glass, Elevation::Menu)
                         .id("menu")
                         .w(px(MENU_WIDTH))
-                        .py_1()
-                        .rounded_lg()
-                        .bg(theme.elevated)
-                        .border_1()
-                        .border_color(theme.rule)
-                        .shadow_lg()
+                        .p(px(5.0))
+                        .rounded(px(shape::MENU_RADIUS))
                         .text_size(px(13.0))
                         .text_color(theme.title)
                         .occlude()
@@ -289,22 +284,23 @@ pub fn button(
     default: bool,
 ) -> Stateful<gpui::Div> {
     let (bg, fg): (Hsla, Hsla) =
-        if default { (theme.selection, theme.on_selection) } else { (theme.pane, theme.title) };
+        if default { (theme.selection, theme.on_selection) } else { (theme.control, theme.title) };
     div()
         .id(id)
-        .h(px(28.0))
-        .px_4()
+        .h(px(CONTROL_HEIGHT))
+        .min_w(px(84.0))
+        .px_5()
         .flex()
         .items_center()
-        .rounded_md()
-        .border_1()
-        .border_color(if default { theme.selection } else { theme.rule })
+        .justify_center()
+        .rounded_full()
         .bg(bg)
         .text_color(fg)
         .text_size(px(13.0))
-        .font_weight(if default { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
+        .font_weight(if default { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
         .cursor_pointer()
-        .hover(|button| button.opacity(0.85))
+        .hover(|button| button.opacity(0.88))
+        .active(|button| button.opacity(0.75))
         .child(label)
 }
 
@@ -332,16 +328,15 @@ fn field(
     div()
         .id(id)
         .w_full()
-        .h(px(30.0))
-        .px_2()
+        .h(px(CONTROL_HEIGHT + 2.0))
+        .px(px(10.0))
         .flex()
         .items_center()
         .overflow_hidden()
-        .rounded_md()
-        .border_1()
-        .border_color(if focused { theme.unread_dot } else { theme.rule })
-        .when(focused, gpui::Styled::border_2)
-        .bg(theme.pane)
+        .rounded(px(shape::FIELD_RADIUS))
+        .border_2()
+        .border_color(if focused { theme.unread_dot } else { gpui::transparent_black() })
+        .bg(theme.control)
         .text_size(px(13.0))
         .cursor_text()
         .when(focused, |field| field.child(first).child(second))
@@ -364,7 +359,7 @@ fn labelled(theme: &Theme, label: &'static str, control: AnyElement) -> impl Int
             div()
                 .w(px(FIELD_LABEL_WIDTH))
                 .flex_none()
-                .pt(px(6.0))
+                .pt(px(7.0))
                 .text_right()
                 .text_color(theme.secondary)
                 .child(label),

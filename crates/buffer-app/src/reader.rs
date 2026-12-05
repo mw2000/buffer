@@ -21,10 +21,10 @@ use buffer_core::opml;
 use buffer_core::time::Clock as _;
 use gpui::{
     App, Context, FocusHandle, KeyBinding, KeyDownEvent, ListAlignment, ListState,
-    PathPromptOptions, ScrollStrategy, Subscription, Task, UniformListScrollHandle, Window,
-    actions, px,
+    PathPromptOptions, Subscription, Task, UniformListScrollHandle, Window, actions, px,
 };
 
+use crate::backdrop::Backdrop;
 use crate::clock::SystemClock;
 use crate::fetcher::HttpFetcher;
 use crate::frames::Frames;
@@ -229,7 +229,7 @@ impl Reader {
         cx: &mut Context<'_, Self>,
     ) -> Self {
         let appearance = cx.observe_window_appearance(window, |this, window, cx| {
-            this.theme = Theme::for_appearance(window.appearance());
+            this.theme = Theme::for_appearance(window.appearance(), *cx.global::<Backdrop>());
             cx.notify();
         });
         let quit = cx.on_app_quit(|this, _cx| {
@@ -238,7 +238,7 @@ impl Reader {
         });
         let mut reader = Self {
             focus: cx.focus_handle(),
-            theme: Theme::for_appearance(window.appearance()),
+            theme: Theme::for_appearance(window.appearance(), *cx.global::<Backdrop>()),
             clock: SystemClock::default(),
             engine,
             fetcher,
@@ -472,7 +472,7 @@ impl Reader {
             self.selected = None;
             self.sync_article();
         }
-        self.entry_scroll.scroll_to_item(0, ScrollStrategy::Top);
+        self.reveal_row(0);
     }
 
     pub fn select_filter(&mut self, filter: Filter, cx: &mut Context<'_, Self>) {
@@ -484,7 +484,7 @@ impl Reader {
     pub fn select_entry(&mut self, id: EntryId, cx: &mut Context<'_, Self>) {
         self.selected = Some(id);
         if let Some(index) = self.entries.iter().position(|listed| *listed == id) {
-            self.entry_scroll.scroll_to_item(index, ScrollStrategy::Top);
+            self.reveal_row(index);
         }
         if self.is_unread(id) {
             self.run(Command::SetRead(id, true), cx);
