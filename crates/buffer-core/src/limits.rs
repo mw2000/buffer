@@ -102,3 +102,18 @@ pub const OPML_BYTES_MAX: usize = 2 * 1024 * 1024;
 
 /// Maximum length of text typed into the add-source bar, in bytes.
 pub const INPUT_BYTES_MAX: usize = 2048;
+
+/// Maximum number of concurrent image downloads (favicons and article
+/// images). Separate from feed fetches so pictures never delay feeds.
+pub const IMAGE_FETCH_INFLIGHT_MAX: usize = 2;
+
+/// Maximum number of image downloads waiting for a worker. Loads beyond this
+/// wait asynchronously for room; they never block a thread.
+pub const IMAGE_QUEUE_MAX: usize = 64;
+
+/// Maximum size of one downloaded image. Larger images are not shown.
+pub const IMAGE_BYTES_MAX: usize = 4 * 1024 * 1024;
+
+/// Maximum number of images shown inline in one article; later ones are
+/// shown as links. Bounds the per-article image cache.
+pub const ARTICLE_IMAGES_MAX: usize = 32;

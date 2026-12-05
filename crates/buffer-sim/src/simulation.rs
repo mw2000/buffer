@@ -13,7 +13,7 @@ use buffer_core::library::{EntryId, Library, Op, OpError, SourceId, View};
 use buffer_core::limits::{ENTRIES_PER_SOURCE_MAX, JOURNAL_BATCH_MAX, SOURCES_MAX};
 use buffer_core::opml;
 use buffer_core::prng::Prng;
-use buffer_core::source::{SourceInput, SourceKind, parse_input};
+use buffer_core::source::{SourceGroup, SourceInput, SourceKind, parse_input};
 use buffer_core::time::{Clock, Timestamp};
 
 use crate::disk::{DiskFaults, SimDisk};
@@ -200,7 +200,7 @@ impl Simulation {
             36..40 => self.remove_source(),
             40..70 => self.toggle_read(),
             70..80 => self.toggle_star(),
-            80..85 => self.mark_all_read(),
+            80..85 => self.mark_read(),
             _ => self.refresh(),
         }
     }
@@ -264,19 +264,26 @@ impl Simulation {
         self.command(Command::SetStarred(entry, starred)).expect("toggling always changes state");
     }
 
-    fn mark_all_read(&mut self) {
-        let scope = if self.rng.chance(50) { self.random_source() } else { None };
-        let had_unread = match scope {
-            Some(id) => self.engine.library().source(id).is_some_and(|source| source.unread > 0),
-            None => self.engine.library().unread_total() > 0,
-        };
-        let result = self.command(Command::MarkAllRead(scope));
-        assert_eq!(result.is_ok(), had_unread);
-        let unread_left = match scope {
-            Some(id) => self.engine.library().source(id).map_or(0, |source| source.unread),
-            None => self.engine.library().unread_total(),
-        };
-        assert_eq!(unread_left, 0);
+    /// Marks a timeline read, or the part of it below a random entry, as
+    /// "mark all read" and "mark older read" do.
+    fn mark_read(&mut self) {
+        let Some(view) = self.random_view() else { return };
+        let now = self.now();
+        let mut listed = self.engine.library().entries_in(view, now);
+        if self.rng.chance(50) && !listed.is_empty() {
+            let selected = self.rng.index(listed.len());
+            listed.drain(..=selected);
+        }
+        let library = self.engine.library();
+        let unread = listed.iter().filter(|id| library.entry(**id).is_some_and(|e| !e.read));
+        let marking = u32::try_from(unread.count()).expect("bounded by ENTRIES_MAX");
+        let unread_before = library.unread_total();
+
+        let result = self.command(Command::MarkRead(listed.clone()));
+        assert_eq!(result.is_ok(), marking > 0);
+        let library = self.engine.library();
+        assert_eq!(library.unread_total() + marking, unread_before);
+        assert!(listed.iter().filter_map(|id| library.entry(*id)).all(|entry| entry.read));
     }
 
     fn refresh(&mut self) {
@@ -289,14 +296,20 @@ impl Simulation {
         (!ids.is_empty()).then(|| *self.rng.pick(&ids))
     }
 
-    fn random_entry(&mut self) -> Option<EntryId> {
-        let view = match self.rng.range(0..4) {
+    fn random_view(&mut self) -> Option<View> {
+        Some(match self.rng.range(0..6) {
             0 => View::All,
             1 => View::Unread,
             2 => View::Starred,
+            3 => View::Today,
+            4 => View::Group(*self.rng.pick(&SourceGroup::ALL)),
             _ => View::Source(self.random_source()?),
-        };
-        let entries = self.engine.library().entries_in(view);
+        })
+    }
+
+    fn random_entry(&mut self) -> Option<EntryId> {
+        let view = self.random_view()?;
+        let entries = self.engine.library().entries_in(view, self.now());
         (!entries.is_empty()).then(|| *self.rng.pick(&entries))
     }
 
@@ -379,13 +392,36 @@ impl Simulation {
         assert!(library == replica, "live library and journal replica diverged");
         assert_eq!(self.network.inflight(), self.engine.fetches_inflight());
 
-        let all = library.entries_in(View::All);
+        let now = self.clock.now();
+        let all = library.entries_in(View::All, now);
         assert_eq!(all.len(), library.entry_count());
         assert_eq!(
-            library.entries_in(View::Unread).len(),
+            library.entries_in(View::Unread, now).len(),
             usize::try_from(library.unread_total()).unwrap_or(0)
         );
-        assert_eq!(library.entries_in(View::Starred).len(), library.starred_total());
+        assert_eq!(library.entries_in(View::Starred, now).len(), library.starred_total());
+        let cutoff = Timestamp(now.0.saturating_sub(24 * HOUR)); // NetNewsWire's Today.
+        let today = library.entries_in(View::Today, now);
+        let expected =
+            all.iter().filter(|id| library.entry(**id).is_some_and(|e| e.published >= cutoff));
+        assert!(today.iter().copied().eq(expected.copied()), "Today is not the last day of All");
+        let mut grouped = 0;
+        for group in SourceGroup::ALL {
+            let listed = library.entries_in(View::Group(group), now);
+            assert!(listed.iter().all(|id| {
+                let entry = library.entry(*id).expect("listed");
+                library.source(entry.source).is_some_and(|source| source.kind.group() == group)
+            }));
+            grouped += listed.len();
+        }
+        assert_eq!(grouped, all.len(), "every entry is in exactly one folder");
+        let views =
+            SourceGroup::ALL.map(View::Group).into_iter().chain([View::Today, View::Starred]);
+        for view in views {
+            let listed = library.entries_in(view, now);
+            let unread = listed.iter().filter(|id| library.entry(**id).is_some_and(|e| !e.read));
+            assert_eq!(usize::try_from(library.unread_in(view, now)).unwrap_or(0), unread.count());
+        }
         let newest_first = all.windows(2).all(|pair| {
             let first = library.entry(pair[0]).expect("listed");
             let second = library.entry(pair[1]).expect("listed");
@@ -393,7 +429,7 @@ impl Simulation {
         });
         assert!(newest_first, "entries are not sorted newest first");
         for source in library.sources() {
-            let count = library.entries_in(View::Source(source.id)).len();
+            let count = library.entries_in(View::Source(source.id), now).len();
             assert!(count <= ENTRIES_PER_SOURCE_MAX);
         }
 

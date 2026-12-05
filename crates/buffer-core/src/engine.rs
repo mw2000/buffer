@@ -89,8 +89,9 @@ pub enum Command {
     SetRead(EntryId, bool),
     /// Star or unstar one entry.
     SetStarred(EntryId, bool),
-    /// Mark a source, or everything, read.
-    MarkAllRead(Option<SourceId>),
+    /// Mark the listed entries read: a timeline, or the part below the
+    /// selection.
+    MarkRead(Vec<EntryId>),
     /// Fetch a source, or everything, now.
     Refresh(Option<SourceId>),
 }
@@ -103,7 +104,7 @@ impl Command {
             Self::RemoveSource(_) => "remove_source",
             Self::SetRead(..) => "set_read",
             Self::SetStarred(..) => "set_starred",
-            Self::MarkAllRead(_) => "mark_all_read",
+            Self::MarkRead(_) => "mark_read",
             Self::Refresh(_) => "refresh",
         }
     }
@@ -191,7 +192,12 @@ impl Engine {
             Command::SetStarred(entry, starred) => {
                 vec![self.apply(Op::SetStarred { entry, starred })?]
             }
-            Command::MarkAllRead(source) => vec![self.apply(Op::MarkAllRead { source })?],
+            Command::MarkRead(mut entries) => {
+                // Journal only what changes; a long, mostly read timeline
+                // would otherwise write every id it lists.
+                entries.retain(|id| self.library.entry(*id).is_some_and(|entry| !entry.read));
+                vec![self.apply(Op::MarkRead { entries })?]
+            }
             Command::Refresh(scope) => {
                 if scope.is_some_and(|id| self.library.source(id).is_none()) {
                     return Err(OpError::UnknownSource);

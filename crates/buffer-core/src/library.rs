@@ -17,7 +17,7 @@ use crate::limits::{
     ENTRIES_MAX, ENTRIES_PER_SOURCE_MAX, ERROR_BYTES_MAX, FEED_ITEMS_MAX, SOURCES_MAX,
     TITLE_BYTES_MAX,
 };
-use crate::source::SourceKind;
+use crate::source::{SourceGroup, SourceKind};
 use crate::text::clean_line;
 use crate::time::Timestamp;
 
@@ -149,10 +149,11 @@ pub enum Op {
         /// New state.
         starred: bool,
     },
-    /// Mark every entry of a source, or of the whole library, read.
-    MarkAllRead {
-        /// Which source, or `None` for all.
-        source: Option<SourceId>,
+    /// Mark these entries read: a whole timeline, or part of one. Entries
+    /// already read or since pruned are skipped.
+    MarkRead {
+        /// Which entries; at most [`ENTRIES_MAX`].
+        entries: Vec<EntryId>,
     },
 }
 
@@ -176,6 +177,9 @@ pub enum OpError {
     NoChange,
 }
 
+/// How far back the Today view reaches, as in `NetNewsWire`.
+pub const TODAY_WINDOW: core::time::Duration = core::time::Duration::from_secs(24 * 60 * 60);
+
 /// A filtered view of entries.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum View {
@@ -185,6 +189,10 @@ pub enum View {
     Unread,
     /// Starred entries.
     Starred,
+    /// Entries published within [`TODAY_WINDOW`] of now.
+    Today,
+    /// Entries of every source in one sidebar folder.
+    Group(SourceGroup),
     /// One source's entries.
     Source(SourceId),
 }
@@ -226,7 +234,7 @@ impl Library {
             Op::FetchFailed { source, at, message } => self.fetch_failed(*source, *at, message),
             Op::SetRead { entry, read } => self.set_read(*entry, *read),
             Op::SetStarred { entry, starred } => self.set_starred(*entry, *starred),
-            Op::MarkAllRead { source } => self.mark_all_read(*source),
+            Op::MarkRead { entries } => self.mark_read(entries),
         };
         if cfg!(debug_assertions) {
             self.assert_invariants();
@@ -287,9 +295,11 @@ impl Library {
         self.sources.values().find(|source| source.kind.feed_url() == url).map(|source| source.id)
     }
 
-    /// Entries in `view`, newest first; ties broken by id, newest first.
+    /// Entries in `view` at time `now`, newest first; ties broken by id,
+    /// newest first.
     #[must_use]
-    pub fn entries_in(&self, view: View) -> Vec<EntryId> {
+    pub fn entries_in(&self, view: View, now: Timestamp) -> Vec<EntryId> {
+        let today = Timestamp(now.0.saturating_sub(window_millis()));
         let mut entries: Vec<&Entry> = match view {
             View::Source(source) => self
                 .guids
@@ -301,9 +311,36 @@ impl Library {
             View::All => self.entries.values().collect(),
             View::Unread => self.entries.values().filter(|entry| !entry.read).collect(),
             View::Starred => self.entries.values().filter(|entry| entry.starred).collect(),
+            View::Today => self.entries.values().filter(|entry| entry.published >= today).collect(),
+            View::Group(group) => self
+                .entries
+                .values()
+                .filter(|entry| self.sources[&entry.source].kind.group() == group)
+                .collect(),
         };
         entries.sort_unstable_by_key(|entry| (Reverse(entry.published), Reverse(entry.id)));
         entries.into_iter().map(|entry| entry.id).collect()
+    }
+
+    /// Unread entries in `view` at time `now`.
+    #[must_use]
+    pub fn unread_in(&self, view: View, now: Timestamp) -> u32 {
+        match view {
+            View::All | View::Unread => self.unread_total(),
+            View::Source(id) => self.sources.get(&id).map_or(0, |source| source.unread),
+            View::Group(group) => self
+                .sources
+                .values()
+                .filter(|source| source.kind.group() == group)
+                .map(|source| source.unread)
+                .sum(),
+            View::Starred | View::Today => {
+                let listed = self.entries_in(view, now);
+                let unread =
+                    listed.iter().filter_map(|id| self.entries.get(id)).filter(|e| !e.read);
+                u32::try_from(unread.count()).expect("entries are bounded by ENTRIES_MAX")
+            }
+        }
     }
 
     /// Splits a fetch into what changed and what is already stored unchanged,
@@ -522,26 +559,20 @@ impl Library {
         Ok(())
     }
 
-    fn mark_all_read(&mut self, scope: Option<SourceId>) -> Result<(), OpError> {
-        if let Some(id) = scope {
-            let source = self.sources.get(&id).ok_or(OpError::UnknownSource)?;
-            if source.unread == 0 {
-                return Err(OpError::NoChange);
+    fn mark_read(&mut self, ids: &[EntryId]) -> Result<(), OpError> {
+        assert!(ids.len() <= ENTRIES_MAX, "a timeline never lists more than ENTRIES_MAX");
+        let mut changed = false;
+        for id in ids {
+            let Some(entry) = self.entries.get_mut(id) else { continue };
+            if entry.read {
+                continue;
             }
-        } else if self.unread_total() == 0 {
-            return Err(OpError::NoChange);
+            entry.read = true;
+            let source = self.sources.get_mut(&entry.source).expect("entry belongs to a source");
+            source.unread -= 1;
+            changed = true;
         }
-        for entry in self.entries.values_mut() {
-            if scope.is_none_or(|id| id == entry.source) {
-                entry.read = true;
-            }
-        }
-        for source in self.sources.values_mut() {
-            if scope.is_none_or(|id| id == source.id) {
-                source.unread = 0;
-            }
-        }
-        Ok(())
+        if changed { Ok(()) } else { Err(OpError::NoChange) }
     }
 
     /// Checks every structural invariant, panicking on the first violation.
@@ -661,4 +692,8 @@ fn substack_kind(feed_url: &str) -> Option<SourceKind> {
     let url = url::Url::parse(feed_url).ok()?;
     let kind = SourceKind::Substack { host: url.host_str()?.to_ascii_lowercase() };
     (kind.feed_url() == feed_url).then_some(kind)
+}
+
+fn window_millis() -> u64 {
+    u64::try_from(TODAY_WINDOW.as_millis()).expect("a day fits in u64 milliseconds")
 }
