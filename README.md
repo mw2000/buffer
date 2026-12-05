@@ -17,8 +17,9 @@ A fast, keyboard-first RSS reader for the desktop, written in Rust on
   inline images. NetNewsWire's single-key shortcuts, context menus, sheets,
   drag-and-drop between folders, and light and dark themes. Where
   NetNewsWire has no such feature, neither does Buffer.
-- **NetNewsWire 7's glass look.** A floating, translucent sidebar; toolbars
-  of glass capsules floating over content that scrolls underneath; large
+- **NetNewsWire 7's glass look.** A floating, translucent sidebar; one
+  toolbar row across the window, its glass capsules floating over content
+  that scrolls underneath; large
   corner radii, soft selection, few separators, and capsule-shaped buttons
   in sheets.
 - **A clean reading view.** Articles are converted once into a small

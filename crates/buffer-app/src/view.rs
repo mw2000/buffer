@@ -26,6 +26,10 @@ const SIDEBAR_WIDTH: f32 = 236.0 + 2.0 * shape::SIDEBAR_INSET;
 const TIMELINE_WIDTH: f32 = 380.0;
 /// The floating toolbars' band; content scrolls underneath it.
 const TOOLBAR_HEIGHT: f32 = 52.0;
+/// The sidebar's controls share the toolbar row's centre line, as in
+/// `NetNewsWire` 7: their band starts below the panel's inset and rim, so it
+/// is shorter by both, top and bottom.
+const SIDEBAR_CONTROLS_HEIGHT: f32 = TOOLBAR_HEIGHT - 2.0 * (shape::SIDEBAR_INSET + 1.0);
 /// The fade under a floating toolbar reaches a little below it.
 const TOOLBAR_FADE: f32 = TOOLBAR_HEIGHT + 14.0;
 const TOOL_SIZE: f32 = 30.0;
@@ -179,7 +183,7 @@ impl Reader {
         let panel = panel
             .child(
                 div()
-                    .h(px(TOOLBAR_HEIGHT))
+                    .h(px(SIDEBAR_CONTROLS_HEIGHT))
                     .flex_none()
                     .flex()
                     .items_center()
