@@ -1,0 +1,113 @@
+//! Buffer: a keyboard-first RSS reader built on GPUI.
+//!
+//! `main` wires the deterministic core (`buffer-core`) to real adapters:
+//! the system clock, HTTP worker threads, and files with fsync. See the
+//! README for the architecture.
+
+#![allow(unreachable_pub, reason = "a binary exports nothing; `pub` marks module interfaces")]
+
+mod clock;
+mod fetcher;
+mod reader;
+mod rich_text;
+mod storage;
+mod telemetry;
+mod theme;
+mod view;
+
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use buffer_core::engine::{Command, Engine};
+use buffer_core::journal::Journal;
+use buffer_core::source::SourceKind;
+use buffer_core::time::Clock as _;
+use gpui::{
+    App, AppContext as _, Application, Bounds, TitlebarOptions, WindowBounds, WindowOptions, px,
+    size,
+};
+
+use crate::clock::SystemClock;
+use crate::fetcher::HttpFetcher;
+use crate::reader::{Quit, Reader};
+use crate::storage::{FsDisk, Persistence};
+use crate::telemetry::Telemetry;
+
+fn main() -> ExitCode {
+    let telemetry = Telemetry::init();
+    let result = run();
+    telemetry.shutdown();
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(message) => {
+            tracing::error!("{message}");
+            #[allow(
+                clippy::print_stderr,
+                reason = "the window never opened; stderr is all we have"
+            )]
+            {
+                eprintln!("buffer: {message}");
+            }
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Where the library lives: `$BUFFER_DATA_DIR`, else the platform data dir.
+fn data_dir() -> PathBuf {
+    if let Some(dir) = std::env::var_os("BUFFER_DATA_DIR") {
+        return PathBuf::from(dir);
+    }
+    dirs::data_dir().unwrap_or_else(|| PathBuf::from(".")).join("buffer")
+}
+
+fn run() -> Result<(), String> {
+    let dir = data_dir();
+    let disk = FsDisk::open(dir.clone()).map_err(|error| format!("{}: {error}", dir.display()))?;
+    let (mut journal, recovery) = Journal::open(disk).map_err(|error| error.to_string())?;
+
+    let clock = SystemClock::default();
+    let mut engine = Engine::new(journal.replica().clone(), clock::seed(), clock.now());
+    if recovery.last_seq == 0 {
+        // First launch: follow the built-in sources.
+        for kind in SourceKind::builtins() {
+            let ops = engine
+                .command(Command::AddSource(kind), clock.now())
+                .map_err(|error| error.to_string())?;
+            journal.append(&ops).map_err(|error| error.to_string())?;
+        }
+    }
+
+    let persistence = Persistence::start(journal).map_err(|error| error.to_string())?;
+    let (wake_sender, wake) = flume::bounded::<()>(1);
+    let fetcher = HttpFetcher::start(&wake_sender).map_err(|error| error.to_string())?;
+
+    Application::new().run(move |cx: &mut App| {
+        reader::bind_keys(cx);
+        cx.on_action(|_: &Quit, cx| cx.quit());
+        cx.on_window_closed(|cx| {
+            if cx.windows().is_empty() {
+                cx.quit();
+            }
+        })
+        .detach();
+
+        let bounds = Bounds::centered(None, size(px(1320.0), px(860.0)), cx);
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            titlebar: Some(TitlebarOptions { title: Some("Buffer".into()), ..Default::default() }),
+            app_id: Some("buffer".to_owned()),
+            window_min_size: Some(size(px(900.0), px(500.0))),
+            ..Default::default()
+        };
+        let opened = cx.open_window(options, |window, cx| {
+            cx.new(|cx| Reader::new(engine, fetcher, persistence, wake, window, cx))
+        });
+        if let Err(error) = opened {
+            tracing::error!(%error, "could not open the window");
+            cx.quit();
+        }
+        cx.activate(true);
+    });
+    Ok(())
+}
