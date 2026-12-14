@@ -31,7 +31,7 @@ A fast, keyboard-first RSS reader for the desktop, written in Rust on
 ## Running it
 
 ```sh
-cargo run --release            # the app (binary: buffer)
+cargo run --release --bin buffer   # the app
 ```
 
 Linux needs the usual GPUI system libraries; on Debian/Ubuntu:
@@ -124,15 +124,16 @@ become folders; nested folders are flattened into the outermost one.
 ## Architecture
 
 ```text
+bin/
+  buffer/   GPUI app and the real adapters (the `buffer` binary)
 crates/
-  buffer-core/   deterministic core: no IO, no clock, no threads
-  buffer-sim/    deterministic simulation testing (the `sim` binary)
-  buffer-app/    GPUI app and the real adapters (the `buffer` binary)
-vendor/xattr/    one-line patch of a GPUI transitive dependency (see below)
+  core/     buffer-core: deterministic core, no IO, no clock, no threads
+  dst/      buffer-dst: deterministic simulation testing (the `sim` binary)
+  xattr/    stand-in for a broken GPUI transitive dependency (see below)
 ```
 
 **The core decides; adapters do IO.** Everything that decides what the
-reader does lives in `buffer-core`. Everything nondeterministic is a port
+reader does lives in `crates/core`. Everything nondeterministic is a port
 the caller injects:
 
 | Concern    | Port               | App                          | Simulator                         |
@@ -171,7 +172,7 @@ than 48 levels still contribute text but no structure, scripts and media
 have no representation, and only `http`, `https`, and `mailto` links
 survive.
 
-**The UI** (`buffer-app/src/reader.rs` for state and keys, `view.rs` for
+**The UI** (`bin/buffer/src/reader.rs` for state and keys, `view.rs` for
 rendering, `theme.rs` for NetNewsWire's palettes and radii, `glass.rs` for
 the floating surfaces, `backdrop.rs` for blur detection) uses `uniform_list` for
 the timeline and a virtualized `list` for the article, so only visible rows
@@ -190,7 +191,7 @@ the binary (`assets.rs`).
 
 The code follows [TigerStyle](https://github.com/tigerbeetle/tigerbeetle/blob/main/docs/TIGER_STYLE.md):
 
-- **Every bound is explicit**, in one file: `buffer-core/src/limits.rs`
+- **Every bound is explicit**, in one file: `crates/core/src/limits.rs`
   (sources, entries per source, feed bytes, items per feed, article blocks
   and text, HTML depth, fetches in flight, timeouts, retries, journal record
   and snapshot sizes, queue depths, input length). Inputs over a limit are
@@ -267,13 +268,13 @@ successfully (liveness).
 friends (see `[workspace.lints]` in `Cargo.toml`). Formatting is
 `cargo fmt` with `rustfmt.toml`.
 
-## The vendored `xattr`
+## The `xattr` stand-in
 
 GPUI 0.2.2's HTTP client depends on `xattr` 0.2.3, which refers to
-`libc::ENOATTR`. `libc` 0.2.186 and later no longer define it on Linux,
-and GPUI's other dependencies require those versions. `vendor/xattr` is
-that crate with one change (`ENOATTR` is `ENODATA` on Linux, as it always
-was), applied with `[patch.crates-io]`. Drop it once GPUI moves on.
+`libc::ENOATTR`, gone from `libc` on Linux since 0.2.186. GPUI only calls
+`xattr::set`, so `crates/xattr` provides that one function (on `rustix`,
+already in the tree) and `[patch.crates-io]` swaps it in. Drop it once
+GPUI moves on.
 
 ## License
 

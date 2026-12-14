@@ -708,7 +708,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "buffer-sim"
+name = "buffer-dst"
 version = "0.2.0"
 dependencies = [
  "buffer-core",
@@ -7335,7 +7335,7 @@ checksum = "ea6fc2961e4ef194dcbfe56bb845534d0dc8098940c7e5c012a258bfec6701bd"
 name = "xattr"
 version = "0.2.3"
 dependencies = [
- "libc",
+ "rustix 1.1.6",
 ]
 
 [[package]]

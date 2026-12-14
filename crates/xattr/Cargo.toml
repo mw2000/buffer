@@ -1,0 +1,14 @@
+[package]
+name = "xattr"
+description = "Stand-in for xattr 0.2: the one function GPUI's tar unpacker calls."
+version = "0.2.3"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true }
+
+[lints]
+workspace = true

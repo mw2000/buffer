@@ -1,5 +1,5 @@
 [package]
-name = "buffer-sim"
+name = "buffer-dst"
 description = "Deterministic simulation testing (DST) for the Buffer core."
 version.workspace = true
 edition.workspace = true
