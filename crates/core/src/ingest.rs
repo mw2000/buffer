@@ -349,7 +349,8 @@ fn discover_feed_link(html: &str, base: Option<&Url>) -> Option<String> {
             Some(base) => base.join(href).ok()?,
             None => Url::parse(href).ok()?,
         };
+        let allowed = matches!(url.scheme(), "http" | "https");
         let url: String = url.into();
-        (url.starts_with("http") && url.len() <= URL_BYTES_MAX).then_some(url)
+        (allowed && url.len() <= URL_BYTES_MAX).then_some(url)
     })
 }

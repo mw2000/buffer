@@ -2,8 +2,10 @@
 //!
 //! On disk:
 //!
-//! * `library.snapshot`: `"BUFSNAP1" | seq u64 | len u64 | crc32 u32 | json`,
-//!   the whole library as of op `seq`. Written only with `replace`.
+//! * `library.snapshot`: `"BUFSNAP2" | seq u64 | len u64 | crc32 u32 | json`,
+//!   the whole library as of op `seq`, where the CRC covers `seq`, `len`,
+//!   and the payload. Written only with `replace`. Earlier builds wrote
+//!   `"BUFSNAP1"`, checksumming only the payload; those still load.
 //! * `library.journal`: a sequence of records
 //!   `magic u32 | len u32 | seq u64 | crc32 u32 | json op`, where the CRC
 //!   covers `len`, `seq`, and the payload.
@@ -26,7 +28,10 @@ use crate::metrics::metrics;
 
 const RECORD_MAGIC: u32 = 0x4255_464A; // "BUFJ"
 const RECORD_HEADER_BYTES: usize = 4 + 4 + 8 + 4;
-const SNAPSHOT_MAGIC: &[u8; 8] = b"BUFSNAP1";
+const SNAPSHOT_MAGIC: &[u8; 8] = b"BUFSNAP2";
+/// The first format, whose CRC left `seq` unprotected: a flipped bit there
+/// silently skipped journaled ops. Read, never written.
+const SNAPSHOT_MAGIC_V1: &[u8; 8] = b"BUFSNAP1";
 const SNAPSHOT_HEADER_BYTES: usize = 8 + 8 + 8 + 4;
 
 /// A journal failure.
@@ -257,11 +262,13 @@ fn decode_record(bytes: &[u8]) -> Result<Option<(u64, Op, usize)>, JournalError>
 fn encode_snapshot(library: &Library, seq: u64) -> Vec<u8> {
     let payload = serde_json::to_vec(&library.to_data()).expect("libraries always serialise");
     assert!(payload.len() <= SNAPSHOT_BYTES_MAX, "snapshot of {} bytes", payload.len());
+    let seq_bytes = seq.to_le_bytes();
+    let len_bytes = u64::try_from(payload.len()).unwrap_or(u64::MAX).to_le_bytes();
     let mut out = Vec::with_capacity(SNAPSHOT_HEADER_BYTES + payload.len());
     out.extend_from_slice(SNAPSHOT_MAGIC);
-    out.extend_from_slice(&seq.to_le_bytes());
-    out.extend_from_slice(&u64::try_from(payload.len()).unwrap_or(u64::MAX).to_le_bytes());
-    out.extend_from_slice(&crc32fast::hash(&payload).to_le_bytes());
+    out.extend_from_slice(&seq_bytes);
+    out.extend_from_slice(&len_bytes);
+    out.extend_from_slice(&snapshot_crc(seq_bytes, len_bytes, &payload).to_le_bytes());
     out.extend_from_slice(&payload);
     out
 }
@@ -269,23 +276,35 @@ fn encode_snapshot(library: &Library, seq: u64) -> Vec<u8> {
 fn decode_snapshot(bytes: &[u8]) -> Result<(Library, u64), JournalError> {
     let corrupt = |reason: &str| JournalError::Corrupt(format!("snapshot {reason}"));
     let header = bytes.get(..SNAPSHOT_HEADER_BYTES).ok_or_else(|| corrupt("is truncated"))?;
-    if &header[..8] != SNAPSHOT_MAGIC {
+    let is_v1 = &header[..8] == SNAPSHOT_MAGIC_V1;
+    if &header[..8] != SNAPSHOT_MAGIC && !is_v1 {
         return Err(corrupt("has the wrong magic"));
     }
-    let seq = u64::from_le_bytes(double_word(header, 8));
-    let len = usize::try_from(u64::from_le_bytes(double_word(header, 16))).unwrap_or(usize::MAX);
+    let (seq_bytes, len_bytes) = (double_word(header, 8), double_word(header, 16));
+    let seq = u64::from_le_bytes(seq_bytes);
+    let len = usize::try_from(u64::from_le_bytes(len_bytes)).unwrap_or(usize::MAX);
     let crc = u32::from_le_bytes(word(header, 24));
     let payload = bytes
         .get(SNAPSHOT_HEADER_BYTES..)
         .filter(|payload| payload.len() == len && len <= SNAPSHOT_BYTES_MAX)
         .ok_or_else(|| corrupt("has the wrong length"))?;
-    if crc32fast::hash(payload) != crc {
+    let expected =
+        if is_v1 { crc32fast::hash(payload) } else { snapshot_crc(seq_bytes, len_bytes, payload) };
+    if crc != expected {
         return Err(corrupt("fails its checksum"));
     }
     let data: LibraryData = serde_json::from_slice(payload)
         .map_err(|error| JournalError::Corrupt(format!("undecodable snapshot: {error}")))?;
     let library = Library::from_data(data).map_err(JournalError::Corrupt)?;
     Ok((library, seq))
+}
+
+fn snapshot_crc(seq: [u8; 8], len: [u8; 8], payload: &[u8]) -> u32 {
+    let mut hasher = crc32fast::Hasher::new();
+    hasher.update(&seq);
+    hasher.update(&len);
+    hasher.update(payload);
+    hasher.finalize()
 }
 
 fn word(bytes: &[u8], at: usize) -> [u8; 4] {

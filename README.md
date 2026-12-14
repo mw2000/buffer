@@ -160,7 +160,8 @@ diverge, and that recovery after any crash yields exactly a prefix of
 history that includes every acknowledged op.
 
 **Storage** is a write-ahead journal of CRC-checked, length-prefixed
-records plus a checksummed snapshot, compacted at 16 MiB. Recovery replays
+records plus a snapshot whose checksum covers its header and body,
+compacted at 16 MiB. Recovery replays
 the journal past the snapshot and cuts off a torn tail. A failed write is
 never patched up in place: the journal keeps the ops in memory and heals by
 compacting on the next attempt.

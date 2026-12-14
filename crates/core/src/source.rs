@@ -142,6 +142,10 @@ fn url_input(input: &str) -> Result<SourceKind, InputError> {
     if !valid {
         return Err(InputError::Unrecognised(input.to_owned()));
     }
+    // Normalising percent-encodes, so the URL can outgrow the text typed.
+    if url.as_str().len() > URL_BYTES_MAX {
+        return Err(InputError::TooLong);
+    }
     Ok(SourceKind::from_feed_url(&url))
 }
 
