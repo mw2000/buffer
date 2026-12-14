@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <title>Fixture Atom</title>
+  <id>urn:e2e:atom</id>
+  <updated>2026-12-09T09:00:00Z</updated>
+  <link href="{base}/"/>
+  <entry>
+    <title>First Atom entry</title>
+    <id>urn:e2e:atom:1</id>
+    <link href="{base}/atom/1"/>
+    <updated>2026-12-08T09:00:00Z</updated>
+    <author><name>Ada</name></author>
+    <content type="html">&lt;p&gt;Atom &lt;em&gt;content&lt;/em&gt;.&lt;/p&gt;&lt;pre&gt;let x = 1;&lt;/pre&gt;</content>
+  </entry>
+  <entry>
+    <title>Second Atom entry</title>
+    <id>urn:e2e:atom:2</id>
+    <link href="{base}/atom/2"/>
+    <updated>2026-12-09T09:00:00Z</updated>
+    <content type="html"></content>
+  </entry>
+</feed>

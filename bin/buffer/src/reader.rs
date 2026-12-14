@@ -15,7 +15,9 @@ use std::sync::Arc;
 
 use buffer_core::article::{Article, Block};
 use buffer_core::engine::{Command, Engine};
-use buffer_core::library::{EntryId, FolderId, Op, OpError, Source, SourceId, View as Filter};
+use buffer_core::library::{
+    EntryId, FolderId, Library, Op, OpError, Source, SourceId, View as Filter,
+};
 use buffer_core::limits::{ARTICLE_IMAGES_MAX, ENTRIES_MAX, OPML_BYTES_MAX};
 use buffer_core::opml;
 use buffer_core::time::Clock as _;
@@ -262,6 +264,12 @@ impl Reader {
         reader.pump_task = Self::spawn_pump(wake, cx);
         window.focus(&reader.focus);
         reader
+    }
+
+    /// The library as the window shows it.
+    #[must_use]
+    pub fn library(&self) -> &Library {
+        self.engine.library()
     }
 
     /// Wakes the engine whenever a fetch completes or a fetch falls due.

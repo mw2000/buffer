@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0">
+  <channel>
+    <title>Fixture Blog</title>
+    <link>{base}/blog</link>
+    <description>Found through the blog page; its items carry no dates.</description>
+    <item>
+      <title>Blog post one</title>
+      <link>{base}/blog/1</link>
+      <guid>blog-1</guid>
+      <description><![CDATA[<p>The first post.</p>]]></description>
+    </item>
+    <item>
+      <title>Blog post two</title>
+      <link>{base}/blog/2</link>
+      <guid>blog-2</guid>
+      <description><![CDATA[<p>The second post.</p>]]></description>
+    </item>
+  </channel>
+</rss>

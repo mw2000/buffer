@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<opml version="2.0">
+  <head><title>Fixture subscriptions</title></head>
+  <body>
+    <outline text="Formats">
+      <outline type="rss" text="RSS" xmlUrl="{base}/rss.xml"/>
+      <outline type="rss" text="Atom" xmlUrl="{base}/atom.xml"/>
+    </outline>
+    <outline type="rss" text="JSON" xmlUrl="{base}/feed.json"/>
+    <outline type="rss" text="Duplicate JSON" xmlUrl="{base}/feed.json"/>
+  </body>
+</opml>

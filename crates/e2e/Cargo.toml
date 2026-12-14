@@ -1,0 +1,22 @@
+[package]
+name = "buffer-e2e"
+description = "End-to-end checks: the real app stack against a local fixture server."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[[bin]]
+name = "e2e"
+path = "src/main.rs"
+
+[dependencies]
+buffer.workspace = true
+buffer-core.workspace = true
+flume.workspace = true
+gpui = { workspace = true, features = ["test-support"] }
+
+[lints]
+workspace = true

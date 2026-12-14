@@ -129,8 +129,15 @@ bin/
 crates/
   core/     buffer-core: deterministic core, no IO, no clock, no threads
   dst/      buffer-dst: deterministic simulation testing (the `sim` binary)
+  e2e/      buffer-e2e: the real app stack against a local server (the `e2e` binary)
+  fuzz/     buffer-fuzz: seeded mutation fuzzing on stable Rust (the `fuzz` binary)
   xattr/    stand-in for a broken GPUI transitive dependency (see below)
 ```
+
+`bin/buffer` is a library plus a thin `main`: `Services::start` recovers
+the library and starts the fetch and persistence threads, `Reader::new`
+builds the window on them, and the e2e suite drives the same `Reader`
+headless.
 
 **The core decides; adapters do IO.** Everything that decides what the
 reader does lives in `crates/core`. Everything nondeterministic is a port
@@ -217,9 +224,25 @@ flushed on quit. `RUST_LOG=buffer::frame=trace` prints every frame's time
 (render, layout, and paint) and the time to the first frame, for
 benchmarking a change.
 
-## Testing: deterministic simulation
+## Testing
 
-There are no unit tests and no CI; the simulator is the test suite.
+There are no unit tests and no CI. Three binaries are the test suite: the
+simulator checks the core's logic under every fault a seed can produce,
+the e2e suite checks the real adapters and window against real files and
+sockets, and the fuzzer checks every parser of untrusted bytes.
+
+```sh
+cargo run --release --bin sim -- --seeds 200   # deterministic simulation
+cargo run -p buffer-e2e                        # end to end, about a second
+cargo run --release -p buffer-fuzz             # every fuzz target, 10 s each
+```
+
+Build the app with `--bin buffer` (or `-p buffer`), as above. The e2e
+suite turns on GPUI's `test-support` feature, and Cargo unifies features
+across everything one command builds, so `cargo build --workspace` builds
+the app with GPUI's test hooks too.
+
+### Deterministic simulation (`crates/dst`)
 
 ```sh
 cargo run --release --bin sim                          # one random seed
@@ -260,6 +283,57 @@ After every crash it checks that recovery lands between the last
 acknowledged op and the last appended one, and equals exactly that prefix
 of history. At the end, faults stop and every source must refresh
 successfully (liveness).
+
+### End to end (`crates/e2e`)
+
+```sh
+cargo run -p buffer-e2e              # every scenario
+cargo run -p buffer-e2e -- window    # scenarios whose name contains "window"
+```
+
+A fixture server on `127.0.0.1` serves RSS, Atom, and JSON feeds, a blog
+page that links to its feed, an OPML file, and bad responses (garbage, a
+404, a body over the size limit, a redirect loop). Nothing touches the
+internet. The scenarios run the app's real `HttpFetcher`, ingest, engine,
+and journal on files in a temp directory:
+
+- **formats**: each feed format ingests with its title, entries, links, and
+  untitled posts titled by their text;
+- **refresh**: refetching unchanged feeds adds and unreads nothing;
+- **discovery**: adding the blog page subscribes to the feed it links to;
+- **failures**: each bad response leaves a reason and no entries;
+- **opml**: an import makes the right folders and skips duplicates, and
+  the export lists exactly the subscriptions;
+- **recovery**: read and star state survive a restart, a compaction, and a
+  journal cut mid-record, and a write after that recovery survives too;
+- **window**: the GPUI `Reader`, headless on GPUI's test platform, adds a
+  feed by typing `ctrl-n`, its URL, and `enter`, then reads and stars an
+  entry with `j` and `s`; after quitting, the files on disk hold exactly
+  what the window showed.
+
+### Fuzzing (`crates/fuzz`)
+
+```sh
+cargo run --release -p buffer-fuzz -- --target feed --seconds 600
+cargo run --release -p buffer-fuzz -- --seed 7 --iterations 100000
+cargo run --release -p buffer-fuzz -- --target html --replay target/fuzz/html-7-123.bin
+```
+
+A stable-Rust, seeded mutation fuzzer: no nightly toolchain, no
+`cargo-fuzz`. Each target starts from the e2e fixtures, mutates them
+(bit flips, deletions, duplicated ranges, splices, and per-target tokens
+such as `<item>` or `<link rel="alternate"`), and keeps mutants whose
+outcome has a shape it has not seen. It is not coverage-guided, so it
+explores less deeply than libFuzzer would. A panic stops the target, saves
+the input under `target/fuzz/`, and prints the command that replays it.
+
+| Target      | Input                     | Checks                                                            |
+|-------------|---------------------------|-------------------------------------------------------------------|
+| `feed`      | a feed body               | ingest as a plain and a Hacker News feed stays within every limit; merging it twice changes nothing the second time |
+| `opml`      | an OPML file              | the import is bounded and duplicate-free; the export lists exactly the subscriptions |
+| `html`      | an article body           | the article model is valid and bounded; the preview is one bounded line |
+| `discovery` | a web page, or typed text | a discovered feed URL is absolute http(s) and bounded; so is any feed the Add Feed text becomes |
+| `journal`   | damaged library files     | recovery either refuses the files or yields a state that existed, and a write after recovery survives the next one |
 
 ## Lints
 

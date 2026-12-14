@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0">
+  <channel>
+    <title>Fixture RSS</title>
+    <link>{base}/</link>
+    <description>An RSS 2.0 feed served by the e2e server.</description>
+    <item>
+      <title>First RSS post</title>
+      <link>{base}/posts/1</link>
+      <guid>rss-1</guid>
+      <pubDate>Mon, 07 Dec 2026 09:00:00 GMT</pubDate>
+      <description><![CDATA[<p>Hello from <b>RSS</b>.</p><p><a href="/posts/1#more">More</a></p>]]></description>
+    </item>
+    <item>
+      <title>Second RSS post</title>
+      <link>{base}/posts/2</link>
+      <guid>rss-2</guid>
+      <pubDate>Tue, 08 Dec 2026 09:00:00 GMT</pubDate>
+      <description><![CDATA[<h2>Heading</h2><ul><li>one</li><li>two</li></ul><img src="/img.png">]]></description>
+    </item>
+    <item>
+      <title></title>
+      <link>{base}/posts/3</link>
+      <guid>rss-3</guid>
+      <pubDate>Wed, 09 Dec 2026 09:00:00 GMT</pubDate>
+      <description><![CDATA[<p>An untitled post takes its title from these words.</p>]]></description>
+    </item>
+  </channel>
+</rss>

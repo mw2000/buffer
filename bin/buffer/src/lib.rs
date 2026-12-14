@@ -29,7 +29,7 @@ use gpui::WindowBackgroundAppearance;
 pub use crate::assets::Assets;
 use crate::backdrop::Backdrop;
 use crate::clock::SystemClock;
-use crate::fetcher::HttpFetcher;
+pub use crate::fetcher::HttpFetcher;
 use crate::frames::Frames;
 pub use crate::images::ImageClient;
 pub use crate::reader::{Quit, Reader, bind_keys};

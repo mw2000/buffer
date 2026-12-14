@@ -1,0 +1,21 @@
+{
+  "version": "https://jsonfeed.org/version/1.1",
+  "title": "Fixture JSON",
+  "home_page_url": "{base}/",
+  "items": [
+    {
+      "id": "json-1",
+      "url": "{base}/json/1",
+      "title": "First JSON item",
+      "content_html": "<p>JSON <code>content</code>.</p><blockquote>Quoted.</blockquote>",
+      "date_published": "2026-12-08T09:00:00Z"
+    },
+    {
+      "id": "json-2",
+      "url": "{base}/json/2",
+      "title": "Second JSON item",
+      "content_text": "Plain text body.",
+      "date_published": "2026-12-09T09:00:00Z"
+    }
+  ]
+}

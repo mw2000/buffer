@@ -28,7 +28,7 @@ pub(crate) fn agent() -> ureq::Agent {
 
 /// [`Fetcher`] over real HTTP.
 #[derive(Debug)]
-pub(crate) struct HttpFetcher {
+pub struct HttpFetcher {
     requests: flume::Sender<FetchRequest>,
     responses: flume::Receiver<FetchResponse>,
 }
@@ -36,7 +36,11 @@ pub(crate) struct HttpFetcher {
 impl HttpFetcher {
     /// Starts the workers. `wake` receives a signal whenever a response is
     /// ready, so the UI can pump without polling.
-    pub(crate) fn start(wake: &flume::Sender<()>) -> std::io::Result<Self> {
+    ///
+    /// # Errors
+    ///
+    /// Fails if a worker thread cannot start.
+    pub fn start(wake: &flume::Sender<()>) -> std::io::Result<Self> {
         let (requests, request_queue) = flume::bounded::<FetchRequest>(FETCH_INFLIGHT_MAX);
         let (response_queue, responses) = flume::bounded::<FetchResponse>(FETCH_INFLIGHT_MAX);
         let agent = agent();

@@ -1,0 +1,20 @@
+[package]
+name = "buffer-fuzz"
+description = "Seeded mutation fuzzing of Buffer's parsers and recovery, on stable Rust."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[[bin]]
+name = "fuzz"
+path = "src/main.rs"
+
+[dependencies]
+buffer-core.workspace = true
+url.workspace = true
+
+[lints]
+workspace = true

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["bin/buffer", "crates/core", "crates/dst", "crates/xattr"]
+members = ["bin/buffer", "crates/core", "crates/dst", "crates/e2e", "crates/fuzz", "crates/xattr"]
 
 [workspace.package]
 version = "0.2.0"
@@ -10,6 +10,7 @@ repository = "https://github.com/mw2000/buffer"
 rust-version = "1.90"
 
 [workspace.dependencies]
+buffer = { path = "bin/buffer" }
 buffer-core = { path = "crates/core" }
 
 crc32fast = "1.5"
