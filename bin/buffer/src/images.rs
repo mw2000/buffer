@@ -6,9 +6,7 @@
 //! threads with feed fetches and never touch the UI thread.
 
 use buffer_core::library::Source;
-use buffer_core::limits::{
-    FETCH_REDIRECTS_MAX, FETCH_TIMEOUT, IMAGE_BYTES_MAX, IMAGE_FETCH_INFLIGHT_MAX, IMAGE_QUEUE_MAX,
-};
+use buffer_core::limits::{IMAGE_BYTES_MAX, IMAGE_FETCH_INFLIGHT_MAX, IMAGE_QUEUE_MAX};
 use buffer_core::source::SourceKind;
 use futures::FutureExt as _;
 use futures::channel::oneshot;
@@ -17,9 +15,6 @@ use gpui::SharedString;
 use gpui::http_client::{
     AsyncBody, HttpClient, Request, Response, Result, Url, anyhow, http::HeaderValue,
 };
-
-const USER_AGENT: &str =
-    concat!("Buffer/", env!("CARGO_PKG_VERSION"), " (+https://github.com/mw2000/buffer)");
 
 /// One download for a worker; the reply carries the body or why it failed.
 struct Download {
@@ -34,14 +29,13 @@ pub struct ImageClient {
 
 impl ImageClient {
     /// Starts the download workers.
+    ///
+    /// # Errors
+    ///
+    /// Fails if a worker thread cannot start.
     pub fn start() -> std::io::Result<Self> {
         let (downloads, queue) = flume::bounded::<Download>(IMAGE_QUEUE_MAX);
-        let agent: ureq::Agent = ureq::Agent::config_builder()
-            .timeout_global(Some(FETCH_TIMEOUT))
-            .max_redirects(FETCH_REDIRECTS_MAX)
-            .user_agent(USER_AGENT)
-            .build()
-            .into();
+        let agent = crate::fetcher::agent();
         for index in 0..IMAGE_FETCH_INFLIGHT_MAX {
             let agent = agent.clone();
             let queue = queue.clone();
@@ -104,7 +98,7 @@ impl HttpClient for ImageClient {
 
 /// The site's own `/favicon.ico`. Asking the site, not a favicon service,
 /// keeps the reading list private.
-pub fn favicon_url(source: &Source) -> Option<SharedString> {
+pub(crate) fn favicon_url(source: &Source) -> Option<SharedString> {
     let site = match &source.kind {
         SourceKind::HackerNews { .. } => "https://news.ycombinator.com".to_owned(),
         kind => source.site_url.clone().unwrap_or_else(|| kind.feed_url()),

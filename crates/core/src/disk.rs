@@ -4,7 +4,7 @@
 //! the simulator's fault model implements exactly this contract, and the
 //! journal is only correct with respect to it.
 
-/// The files Buffer keeps.
+/// The two files of a library.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum FileName {
     /// The latest compacted library.
@@ -34,7 +34,7 @@ pub struct DiskError {
     pub message: String,
 }
 
-/// Durable storage.
+/// Durable storage, as the journal needs it.
 ///
 /// * `read` returns the file's current content, or `None` if it does not exist.
 /// * `append` adds bytes to the end of a file. On error, any prefix of the

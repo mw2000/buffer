@@ -411,7 +411,7 @@ impl<'a> Converter<'a> {
             self.full = true;
             return;
         }
-        self.text_bytes += block_text_len(&block);
+        self.text_bytes += block.text_len();
         self.blocks.push(block);
     }
 
@@ -421,18 +421,6 @@ impl<'a> Converter<'a> {
             self.flush();
         }
         Article { blocks: self.blocks, truncated: self.truncated }
-    }
-}
-
-fn block_text_len(block: &Block) -> usize {
-    match block {
-        Block::Heading { text, .. }
-        | Block::Paragraph(text)
-        | Block::Quote { text, .. }
-        | Block::ListItem { text, .. } => text.text.len(),
-        Block::Code(code) => code.len(),
-        Block::Image { alt, url } => alt.len() + url.len(),
-        Block::Rule => 0,
     }
 }
 

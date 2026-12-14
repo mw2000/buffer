@@ -138,11 +138,6 @@ impl<D: Disk> Journal<D> {
         self.durable_seq
     }
 
-    /// Gives back the disk, simulating a process exit.
-    pub fn into_disk(self) -> D {
-        self.disk
-    }
-
     /// Persists ops that already applied to the live library.
     ///
     /// On `Ok`, every op appended so far is durable. On `Err`, the ops are

@@ -96,7 +96,7 @@ impl Reader {
     /// Scrolls timeline row `index` to just under the floating header,
     /// unless it is already fully in view. GPUI's `scroll_to_item` misplaces
     /// rows in a list with padding, so the offset is set directly.
-    pub fn reveal_row(&self, index: usize) {
+    pub(crate) fn reveal_row(&self, index: usize) {
         assert!(index < ENTRIES_MAX);
         let state = self.entry_scroll.0.borrow();
         let handle = &state.base_handle;

@@ -1,5 +1,5 @@
 [package]
-name = "buffer-app"
+name = "buffer"
 description = "Buffer: a keyboard-first RSS reader built on GPUI."
 version.workspace = true
 edition.workspace = true
@@ -7,17 +7,13 @@ license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 
-[[bin]]
-name = "buffer"
-path = "src/main.rs"
-
 [dependencies]
 buffer-core.workspace = true
-dirs = "6"
+dirs.workspace = true
 flume.workspace = true
-futures = "0.3"
+futures.workspace = true
 gpui.workspace = true
-jiff = "1.0"
+jiff.workspace = true
 opentelemetry.workspace = true
 opentelemetry-stdout.workspace = true
 opentelemetry_sdk.workspace = true
@@ -28,7 +24,7 @@ ureq.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # Already in the tree through gpui; used to ask the compositor whether it blurs.
-wayland-client = "0.31"
+wayland-client.workspace = true
 
 [lints]
 workspace = true

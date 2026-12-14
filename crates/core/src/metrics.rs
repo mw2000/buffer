@@ -11,22 +11,22 @@ use opentelemetry::metrics::Counter;
 
 /// The core's instruments.
 #[derive(Debug)]
-pub struct Metrics {
+pub(crate) struct Metrics {
     /// Completed fetches, by `outcome` (`ok`, `error`, `relocated`).
-    pub fetches: Counter<u64>,
+    pub(crate) fetches: Counter<u64>,
     /// New entries merged into the library.
-    pub entries_added: Counter<u64>,
+    pub(crate) entries_added: Counter<u64>,
     /// Bytes appended to the journal.
-    pub journal_bytes: Counter<u64>,
+    pub(crate) journal_bytes: Counter<u64>,
     /// Snapshot compactions.
-    pub compactions: Counter<u64>,
+    pub(crate) compactions: Counter<u64>,
     /// Commands from the user, by `command`.
-    pub commands: Counter<u64>,
+    pub(crate) commands: Counter<u64>,
 }
 
 /// The process-wide instruments, created on first use. Install a meter
 /// provider before the first call for them to export anything.
-pub fn metrics() -> &'static Metrics {
+pub(crate) fn metrics() -> &'static Metrics {
     static METRICS: OnceLock<Metrics> = OnceLock::new();
     METRICS.get_or_init(|| {
         let meter = global::meter("buffer-core");

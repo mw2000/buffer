@@ -20,14 +20,14 @@ const METRICS_INTERVAL: Duration = Duration::from_secs(30);
 
 /// Exporters to flush on exit.
 #[derive(Debug, Default)]
-pub struct Telemetry {
+pub(crate) struct Telemetry {
     tracer: Option<SdkTracerProvider>,
     meter: Option<SdkMeterProvider>,
 }
 
 impl Telemetry {
     /// Installs the subscriber and, if requested, the exporters.
-    pub fn init() -> Self {
+    pub(crate) fn init() -> Self {
         let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("warn"));
         let fmt = tracing_subscriber::fmt::layer().with_writer(std::io::stderr).with_filter(filter);
         let export = std::env::var("BUFFER_OTEL").unwrap_or_default();
@@ -54,7 +54,7 @@ impl Telemetry {
     }
 
     /// Flushes and stops the exporters.
-    pub fn shutdown(&self) {
+    pub(crate) fn shutdown(&self) {
         if let Some(tracer) = &self.tracer {
             let _ = tracer.shutdown();
         }

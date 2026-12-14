@@ -22,7 +22,7 @@ const CONTROL_HEIGHT: f32 = 30.0;
 impl Reader {
     /// The open sheet, centred near the top of the window over a dimmed
     /// backdrop that swallows clicks, as a modal must.
-    pub fn render_sheet(&self, cx: &mut Context<'_, Self>) -> impl IntoElement {
+    pub(crate) fn render_sheet(&self, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let theme = self.theme;
         let body = match &self.sheet {
             Some(Sheet::AddFeed(_)) => self.render_add_feed(cx),
@@ -214,7 +214,7 @@ impl Reader {
     }
 
     /// The open context menu, drawn above everything at the click.
-    pub fn render_menu(&self, cx: &mut Context<'_, Self>) -> impl IntoElement {
+    pub(crate) fn render_menu(&self, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let theme = self.theme;
         let Some(menu) = &self.menu else { return div().into_any_element() };
         let items = menu.items.iter().enumerate().map(|(index, item)| match item {
@@ -277,7 +277,7 @@ impl Reader {
 }
 
 /// A push button; the default one is filled with the accent colour.
-pub fn button(
+pub(crate) fn button(
     theme: &Theme,
     id: &'static str,
     label: &'static str,

@@ -42,7 +42,7 @@ pub struct Folder {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct EntryId(pub u64);
 
-/// A subscribed source.
+/// A subscribed feed.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Source {
     /// Stable identity.
@@ -81,7 +81,7 @@ impl Source {
 pub struct FetchFailure {
     /// When it failed.
     pub at: Timestamp,
-    /// Short, human-readable reason.
+    /// One human-readable line of at most [`ERROR_BYTES_MAX`] bytes.
     pub message: String,
 }
 
@@ -92,25 +92,27 @@ pub struct Entry {
     pub id: EntryId,
     /// The source it came from.
     pub source: SourceId,
-    /// Identity within the source, from the feed.
+    /// The feed's id for the item: unique within the source, at most
+    /// [`crate::limits::GUID_BYTES_MAX`] bytes.
     pub guid: String,
-    /// Plain-text title.
+    /// One line, never empty; an untitled post's first words.
     pub title: String,
     /// Link to the item on the web.
     pub url: Option<String>,
-    /// Author name.
+    /// One line, never empty when present.
     pub author: Option<String>,
     /// Publication time, never later than when it was first fetched.
     pub published: Timestamp,
     /// Last fetch that listed this entry.
     pub last_seen: Timestamp,
-    /// One-line preview.
+    /// The first paragraph as one line of at most
+    /// [`crate::limits::SUMMARY_BYTES_MAX`] bytes; empty if it became the title.
     pub summary: String,
-    /// The converted body.
+    /// The body, converted once at ingest; shared, never copied.
     pub article: Arc<Article>,
-    /// Hacker News metadata.
+    /// Points and comments; Hacker News sources only.
     pub hn: Option<HnMeta>,
-    /// Hash of the source data the entry was built from.
+    /// Hash of the feed item, so an unchanged item is not merged again.
     pub content_hash: u64,
     /// Whether the user has read it.
     pub read: bool,
@@ -438,13 +440,17 @@ impl Library {
             View::All | View::Unread => self.unread_total(),
             View::Source(id) => self.sources.get(&id).map_or(0, |source| source.unread),
             View::Folder(folder) => self.sources_in(Some(folder)).map(|source| source.unread).sum(),
-            View::Starred | View::Today => {
-                let listed = self.entries_in(view, now);
-                let unread =
-                    listed.iter().filter_map(|id| self.entries.get(id)).filter(|e| !e.read);
-                u32::try_from(unread.count()).expect("entries are bounded by ENTRIES_MAX")
+            View::Starred => self.count_unread(|entry| entry.starred),
+            View::Today => {
+                let today = Timestamp(now.0.saturating_sub(window_millis()));
+                self.count_unread(|entry| entry.published >= today)
             }
         }
+    }
+
+    fn count_unread(&self, listed: impl Fn(&Entry) -> bool) -> u32 {
+        let unread = self.entries.values().filter(|entry| !entry.read && listed(entry)).count();
+        u32::try_from(unread).expect("entries are bounded by ENTRIES_MAX")
     }
 
     /// Splits a fetch into what changed and what is already stored unchanged,

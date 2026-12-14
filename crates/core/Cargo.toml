@@ -9,11 +9,11 @@ rust-version.workspace = true
 
 [dependencies]
 crc32fast.workspace = true
-ego-tree = "0.11"
+ego-tree.workspace = true
 feed-rs.workspace = true
 opentelemetry.workspace = true
-quick-xml = "0.42"
-regex = "1.13"
+quick-xml.workspace = true
+regex.workspace = true
 scraper.workspace = true
 serde.workspace = true
 serde_json.workspace = true

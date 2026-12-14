@@ -11,7 +11,7 @@ use gpui::{
 use crate::theme::Theme;
 
 /// A text element for `text`; links open in the browser when clicked.
-pub fn element(id: impl Into<ElementId>, text: &RichText, theme: &Theme) -> AnyElement {
+pub(crate) fn element(id: impl Into<ElementId>, text: &RichText, theme: &Theme) -> AnyElement {
     let content = SharedString::from(text.text.clone());
     let styled = StyledText::new(content).with_highlights(highlights(text, theme));
     let (ranges, urls): (Vec<Range<usize>>, Vec<String>) = text

@@ -13,7 +13,7 @@ use crate::theme::Theme;
 
 /// How far a glass surface floats above the content.
 #[derive(Clone, Copy, Debug)]
-pub enum Elevation {
+pub(crate) enum Elevation {
     /// Always on screen: the sidebar, toolbar capsules, the status toast.
     /// No shadow, only the rim: a blurred shadow is redrawn every frame,
     /// and measured with a software renderer it cost about 3 ms of every
@@ -50,7 +50,7 @@ fn shadow(theme: &Theme, elevation: Elevation) -> Vec<BoxShadow> {
 }
 
 /// A glass surface with a hairline rim, its corners rounded by the caller.
-pub fn surface(theme: &Theme, background: Hsla, elevation: Elevation) -> Div {
+pub(crate) fn surface(theme: &Theme, background: Hsla, elevation: Elevation) -> Div {
     let surface = div().bg(background).border_1().border_color(theme.rim);
     match elevation {
         Elevation::Resting => surface,
@@ -59,7 +59,7 @@ pub fn surface(theme: &Theme, background: Hsla, elevation: Elevation) -> Div {
 }
 
 /// A glass capsule holding a group of toolbar buttons.
-pub fn capsule(theme: &Theme) -> Div {
+pub(crate) fn capsule(theme: &Theme) -> Div {
     surface(theme, theme.glass, Elevation::Resting)
         .flex()
         .items_center()
@@ -71,7 +71,7 @@ pub fn capsule(theme: &Theme) -> Div {
 /// The band behind a floating toolbar: the pane's colour fading out, so
 /// content scrolling underneath recedes instead of colliding with the
 /// toolbar's text.
-pub fn fade(theme: &Theme, height: f32) -> Div {
+pub(crate) fn fade(theme: &Theme, height: f32) -> Div {
     div().absolute().top_0().left_0().right_0().h(px(height)).bg(linear_gradient(
         180.0,
         linear_color_stop(theme.pane, 0.7),

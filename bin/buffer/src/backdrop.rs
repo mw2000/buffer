@@ -8,22 +8,20 @@
 //! stays opaque and the glass is a tinted colour. `BUFFER_BLUR=on|off`
 //! overrides the detection.
 
-use gpui::{Global, WindowBackgroundAppearance};
+use gpui::WindowBackgroundAppearance;
 
-/// The window's backdrop; a GPUI global, detected once at launch.
+/// The window's backdrop, detected once at launch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Backdrop {
+pub(crate) enum Backdrop {
     /// The compositor blurs the desktop behind translucent surfaces.
     Blurred,
     /// Nothing blurs; every surface is opaque.
     Opaque,
 }
 
-impl Global for Backdrop {}
-
 impl Backdrop {
     /// Detects the backdrop of the desktop the app runs on.
-    pub fn detect() -> Self {
+    pub(crate) fn detect() -> Self {
         match std::env::var("BUFFER_BLUR").as_deref() {
             Ok("on" | "1") => return Self::Blurred,
             Ok("off" | "0") => return Self::Opaque,
@@ -33,7 +31,7 @@ impl Backdrop {
     }
 
     /// The window background to request from the platform.
-    pub fn window_background(self) -> WindowBackgroundAppearance {
+    pub(crate) fn window_background(self) -> WindowBackgroundAppearance {
         match self {
             Self::Blurred => WindowBackgroundAppearance::Blurred,
             Self::Opaque => WindowBackgroundAppearance::Opaque,

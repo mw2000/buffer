@@ -41,17 +41,18 @@ pub struct FetchedFeed {
 pub struct FetchedEntry {
     /// Stable identity within its source.
     pub guid: String,
-    /// Plain-text title; never empty.
+    /// One line, never empty: the feed's title, else the post's first words.
     pub title: String,
     /// Link to the item on the web.
     pub url: Option<String>,
-    /// Author name.
+    /// One line, never empty when present.
     pub author: Option<String>,
     /// Publication time claimed by the feed.
     pub published: Option<Timestamp>,
-    /// One-line plain-text preview.
+    /// The first paragraph as one line of at most [`SUMMARY_BYTES_MAX`]
+    /// bytes; empty if it became the title.
     pub summary: String,
-    /// The converted body.
+    /// The body, already converted from HTML.
     pub article: Arc<Article>,
     /// Hacker News metadata, for Hacker News sources.
     pub hn: Option<HnMeta>,
@@ -152,12 +153,11 @@ fn without_empty_atom_text(body: &[u8]) -> Option<Vec<u8>> {
 /// How much of an untitled post's text stands in for its title.
 const UNTITLED_BYTES_MAX: usize = 120;
 
-/// The first words of `text` that fit in `max_bytes`, with an ellipsis if
-/// any were cut.
-fn words_up_to(text: &str, max_bytes: usize) -> String {
-    let line = clean_line(text, max_bytes);
-    let whole = clean_line(text, usize::MAX);
-    if line.len() < whole.len() { format!("{line}…") } else { line }
+/// The first words of `line`, already a [`clean_line`], that fit in
+/// `max_bytes`, with an ellipsis if any were cut.
+fn words_up_to(line: &str, max_bytes: usize) -> String {
+    let words = clean_line(line, max_bytes);
+    if words.len() < line.len() { format!("{words}…") } else { words }
 }
 
 fn convert_feed(kind: &SourceKind, feed: Feed, base: Option<&Url>) -> FetchedFeed {

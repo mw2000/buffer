@@ -15,7 +15,7 @@ use crate::reader::Reader;
 
 /// The open sheet.
 #[derive(Clone, Debug)]
-pub enum Sheet {
+pub(crate) enum Sheet {
     AddFeed(AddFeed),
     Name(NameSheet),
     ConfirmDelete(Deletion),
@@ -23,20 +23,20 @@ pub enum Sheet {
 
 /// The Add Feed sheet.
 #[derive(Clone, Debug, Default)]
-pub struct AddFeed {
-    pub url: String,
-    pub name: String,
-    pub folder: Option<FolderId>,
-    pub focus: AddFeedField,
-    pub error: Option<String>,
+pub(crate) struct AddFeed {
+    pub(crate) url: String,
+    pub(crate) name: String,
+    pub(crate) folder: Option<FolderId>,
+    pub(crate) focus: AddFeedField,
+    pub(crate) error: Option<String>,
     /// The feed being looked for: subscribed, waiting for its first fetch.
     /// It stays out of the sidebar until found, and is removed if not.
-    pub finding: Option<SourceId>,
+    pub(crate) finding: Option<SourceId>,
 }
 
 /// The Add Feed sheet's controls, in Tab order.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum AddFeedField {
+pub(crate) enum AddFeedField {
     #[default]
     Url,
     Name,
@@ -45,7 +45,7 @@ pub enum AddFeedField {
 
 /// What a name sheet names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum NameTarget {
+pub(crate) enum NameTarget {
     NewFolder,
     Folder(FolderId),
     Source(SourceId),
@@ -53,27 +53,27 @@ pub enum NameTarget {
 
 /// The New Folder and Rename sheets.
 #[derive(Clone, Debug)]
-pub struct NameSheet {
-    pub target: NameTarget,
-    pub text: String,
-    pub error: Option<String>,
+pub(crate) struct NameSheet {
+    pub(crate) target: NameTarget,
+    pub(crate) text: String,
+    pub(crate) error: Option<String>,
 }
 
 /// What the delete confirmation deletes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Deletion {
+pub(crate) enum Deletion {
     Source(SourceId),
     Folder(FolderId),
 }
 
 impl Reader {
     /// Opens Add Feed, filing into the selected folder as `NetNewsWire` does.
-    pub fn open_add_feed(&mut self, cx: &mut Context<'_, Self>) {
+    pub(crate) fn open_add_feed(&mut self, cx: &mut Context<'_, Self>) {
         let folder = self.selected_folder();
         self.open_sheet(Sheet::AddFeed(AddFeed { folder, ..AddFeed::default() }), cx);
     }
 
-    pub fn open_name_sheet(&mut self, target: NameTarget, cx: &mut Context<'_, Self>) {
+    pub(crate) fn open_name_sheet(&mut self, target: NameTarget, cx: &mut Context<'_, Self>) {
         let library = self.engine.library();
         let text = match target {
             NameTarget::NewFolder => String::new(),
@@ -87,7 +87,7 @@ impl Reader {
         self.open_sheet(Sheet::Name(NameSheet { target, text, error: None }), cx);
     }
 
-    pub fn confirm_delete(&mut self, deletion: Deletion, cx: &mut Context<'_, Self>) {
+    pub(crate) fn confirm_delete(&mut self, deletion: Deletion, cx: &mut Context<'_, Self>) {
         self.open_sheet(Sheet::ConfirmDelete(deletion), cx);
     }
 
@@ -99,7 +99,7 @@ impl Reader {
     }
 
     /// Closes the sheet. A feed still being looked for is abandoned.
-    pub fn cancel_sheet(&mut self, cx: &mut Context<'_, Self>) {
+    pub(crate) fn cancel_sheet(&mut self, cx: &mut Context<'_, Self>) {
         if let Some(Sheet::AddFeed(AddFeed { finding: Some(id), .. })) = self.sheet.take() {
             self.run(Command::RemoveSource(id), cx);
         }
@@ -107,7 +107,7 @@ impl Reader {
     }
 
     /// Return: the sheet's default button.
-    pub fn submit_sheet(&mut self, cx: &mut Context<'_, Self>) {
+    pub(crate) fn submit_sheet(&mut self, cx: &mut Context<'_, Self>) {
         match self.sheet.clone() {
             Some(Sheet::AddFeed(sheet)) => self.submit_add_feed(&sheet, cx),
             Some(Sheet::Name(sheet)) => self.submit_name(&sheet, cx),
@@ -157,7 +157,7 @@ impl Reader {
 
     /// Called after every engine change: finishes Add Feed once the feed
     /// being looked for has been fetched, or reports why it could not be.
-    pub fn check_finding(&mut self, cx: &mut Context<'_, Self>) {
+    pub(crate) fn check_finding(&mut self, cx: &mut Context<'_, Self>) {
         let Some(Sheet::AddFeed(AddFeed { finding: Some(id), .. })) = &self.sheet else { return };
         let id = *id;
         let Some(source) = self.engine.library().source(id) else {
@@ -212,7 +212,7 @@ impl Reader {
     }
 
     /// A key pressed while a sheet is open. Returns whether it was used.
-    pub fn sheet_key(&mut self, keystroke: &Keystroke, cx: &mut Context<'_, Self>) -> bool {
+    pub(crate) fn sheet_key(&mut self, keystroke: &Keystroke, cx: &mut Context<'_, Self>) -> bool {
         let shift = keystroke.modifiers.shift;
         match keystroke.key.as_str() {
             "escape" => self.cancel_sheet(cx),
@@ -272,7 +272,7 @@ impl Reader {
     }
 
     /// Where a feed can go: the top level, then each folder by name.
-    pub fn folder_choices(&self) -> Vec<(Option<FolderId>, String)> {
+    pub(crate) fn folder_choices(&self) -> Vec<(Option<FolderId>, String)> {
         let mut folders: Vec<_> = self.engine.library().folders().collect();
         folders.sort_by_cached_key(|folder| (folder.name.to_lowercase(), folder.id));
         let mut choices = vec![(None, "Top Level".to_owned())];
@@ -280,14 +280,14 @@ impl Reader {
         choices
     }
 
-    pub fn focus_add_feed_field(&mut self, field: AddFeedField, cx: &mut Context<'_, Self>) {
+    pub(crate) fn focus_add_feed_field(&mut self, field: AddFeedField, cx: &mut Context<'_, Self>) {
         if let Some(Sheet::AddFeed(sheet)) = &mut self.sheet {
             sheet.focus = field;
             cx.notify();
         }
     }
 
-    pub fn pick_folder(&mut self, folder: Option<FolderId>, cx: &mut Context<'_, Self>) {
+    pub(crate) fn pick_folder(&mut self, folder: Option<FolderId>, cx: &mut Context<'_, Self>) {
         if let Some(Sheet::AddFeed(sheet)) = &mut self.sheet {
             sheet.folder = folder;
             sheet.focus = AddFeedField::Folder;

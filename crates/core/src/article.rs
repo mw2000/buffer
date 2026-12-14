@@ -102,12 +102,6 @@ pub enum SpanStyle {
 }
 
 impl Article {
-    /// Total bytes of text across all blocks.
-    #[must_use]
-    pub fn text_len(&self) -> usize {
-        self.blocks.iter().map(Block::text_len).sum()
-    }
-
     /// The first paragraph-like text, for previews.
     #[must_use]
     pub fn first_text(&self) -> Option<&str> {
@@ -128,14 +122,16 @@ impl Article {
 }
 
 impl Block {
-    fn text_len(&self) -> usize {
+    /// Bytes the block holds, an image's URL included: what
+    /// [`crate::limits::ARTICLE_TEXT_BYTES_MAX`] bounds.
+    pub(crate) fn text_len(&self) -> usize {
         match self {
             Self::Heading { text, .. }
             | Self::Paragraph(text)
             | Self::Quote { text, .. }
             | Self::ListItem { text, .. } => text.text.len(),
             Self::Code(code) => code.len(),
-            Self::Image { alt, .. } => alt.len(),
+            Self::Image { alt, url } => alt.len() + url.len(),
             Self::Rule => 0,
         }
     }

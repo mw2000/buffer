@@ -35,12 +35,6 @@ impl Timestamp {
     pub fn from_epoch_millis(millis: i64) -> Option<Self> {
         u64::try_from(millis).ok().map(Self)
     }
-
-    /// Whole seconds since the epoch.
-    #[must_use]
-    pub fn as_secs(self) -> u64 {
-        self.0 / 1000
-    }
 }
 
 /// A source of the current time.

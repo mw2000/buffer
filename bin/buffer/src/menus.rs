@@ -16,7 +16,7 @@ const MENU_ITEMS_MAX: usize = 16;
 
 /// What a menu item does.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum MenuAction {
+pub(crate) enum MenuAction {
     NewFeed,
     NewFolder,
     ImportOpml,
@@ -36,24 +36,24 @@ pub enum MenuAction {
 
 /// One row of a menu.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum MenuItem {
+pub(crate) enum MenuItem {
     Action(String, MenuAction),
     Separator,
 }
 
 /// An open menu.
 #[derive(Clone, Debug)]
-pub struct Menu {
+pub(crate) struct Menu {
     /// Window position of its top-left corner.
-    pub position: Point<Pixels>,
-    pub items: Vec<MenuItem>,
+    pub(crate) position: Point<Pixels>,
+    pub(crate) items: Vec<MenuItem>,
     /// The item under the keyboard, an index into `items`.
-    pub highlighted: Option<usize>,
+    pub(crate) highlighted: Option<usize>,
 }
 
 /// What was right-clicked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum MenuTarget {
+pub(crate) enum MenuTarget {
     /// A sidebar row.
     Sidebar(Filter),
     /// The sidebar outside any row.
@@ -70,7 +70,7 @@ fn item(label: impl Into<String>, action: MenuAction) -> MenuItem {
 
 impl Reader {
     /// Opens the menu for `target` at `position`, if it has any items.
-    pub fn open_menu(
+    pub(crate) fn open_menu(
         &mut self,
         target: MenuTarget,
         position: Point<Pixels>,
@@ -200,7 +200,7 @@ impl Reader {
     }
 
     /// Runs a menu item and closes the menu.
-    pub fn choose(&mut self, action: MenuAction, cx: &mut Context<'_, Self>) {
+    pub(crate) fn choose(&mut self, action: MenuAction, cx: &mut Context<'_, Self>) {
         self.menu = None;
         match action {
             MenuAction::NewFeed => self.open_add_feed(cx),
@@ -234,7 +234,7 @@ impl Reader {
     }
 
     /// Arrow keys, Return, and Escape while a menu is open.
-    pub fn menu_key(&mut self, key: &str, cx: &mut Context<'_, Self>) {
+    pub(crate) fn menu_key(&mut self, key: &str, cx: &mut Context<'_, Self>) {
         let Some(menu) = &mut self.menu else { return };
         let actions: Vec<usize> = menu
             .items

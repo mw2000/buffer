@@ -12,81 +12,81 @@ use crate::backdrop::Backdrop;
 
 /// Every colour the UI uses.
 #[derive(Clone, Copy, Debug)]
-pub struct Theme {
+pub(crate) struct Theme {
     /// The window behind the floating sidebar.
-    pub chrome: Hsla,
+    pub(crate) chrome: Hsla,
     /// The sidebar's glass.
-    pub sidebar: Hsla,
+    pub(crate) sidebar: Hsla,
     /// The hairline edge of glass surfaces.
-    pub rim: Hsla,
+    pub(crate) rim: Hsla,
     /// Timeline and article background.
-    pub pane: Hsla,
+    pub(crate) pane: Hsla,
     /// Capsules, menus, sheets, and the status toast. Opaque: nothing in
     /// the window can blur what is under them, and unblurred text showing
     /// through would hurt legibility.
-    pub glass: Hsla,
+    pub(crate) glass: Hsla,
     /// Soft shadows under floating glass.
-    pub shadow: Hsla,
+    pub(crate) shadow: Hsla,
     /// The dimmed window behind a sheet.
-    pub scrim: Hsla,
+    pub(crate) scrim: Hsla,
     /// Sidebar row text.
-    pub sidebar_text: Hsla,
+    pub(crate) sidebar_text: Hsla,
     /// Unread counts and section headers.
-    pub sidebar_dim: Hsla,
+    pub(crate) sidebar_dim: Hsla,
     /// The selected sidebar row: a soft tint, not the accent.
-    pub sidebar_selected: Hsla,
+    pub(crate) sidebar_selected: Hsla,
     /// Rows and buttons under the pointer.
-    pub hover: Hsla,
+    pub(crate) hover: Hsla,
     /// Buttons being pressed.
-    pub pressed: Hsla,
+    pub(crate) pressed: Hsla,
     /// Secondary push buttons.
-    pub control: Hsla,
+    pub(crate) control: Hsla,
     /// Timeline titles.
-    pub title: Hsla,
+    pub(crate) title: Hsla,
     /// Summaries, feed names, dates.
-    pub secondary: Hsla,
+    pub(crate) secondary: Hsla,
     /// The selected timeline row: solid accent with white text.
-    pub selection: Hsla,
-    pub on_selection: Hsla,
-    pub on_selection_dim: Hsla,
-    pub unread_dot: Hsla,
+    pub(crate) selection: Hsla,
+    pub(crate) on_selection: Hsla,
+    pub(crate) on_selection_dim: Hsla,
+    pub(crate) unread_dot: Hsla,
     /// Article title and body.
-    pub article_title: Hsla,
-    pub article_body: Hsla,
-    pub article_feed: Hsla,
-    pub dateline: Hsla,
-    pub link: Hsla,
+    pub(crate) article_title: Hsla,
+    pub(crate) article_body: Hsla,
+    pub(crate) article_feed: Hsla,
+    pub(crate) dateline: Hsla,
+    pub(crate) link: Hsla,
     /// Rules inside articles and the article header.
-    pub rule: Hsla,
+    pub(crate) rule: Hsla,
     /// The hairline between the timeline and the article.
-    pub divider: Hsla,
-    pub code_bg: Hsla,
-    pub quote_bar: Hsla,
-    pub danger: Hsla,
+    pub(crate) divider: Hsla,
+    pub(crate) code_bg: Hsla,
+    pub(crate) quote_bar: Hsla,
+    pub(crate) danger: Hsla,
     /// Smart feed and folder icon colours.
-    pub icon_today: Hsla,
-    pub icon_star: Hsla,
-    pub icon_folder: Hsla,
+    pub(crate) icon_today: Hsla,
+    pub(crate) icon_star: Hsla,
+    pub(crate) icon_folder: Hsla,
     /// Toolbar icons.
-    pub icon: Hsla,
+    pub(crate) icon: Hsla,
 }
 
 /// Corner radii and insets of the glass surfaces, in points.
-pub mod shape {
+pub(crate) mod shape {
     /// The floating sidebar's corners.
-    pub const SIDEBAR_RADIUS: f32 = 18.0;
+    pub(crate) const SIDEBAR_RADIUS: f32 = 18.0;
     /// The gap between the sidebar and the window's edges.
-    pub const SIDEBAR_INSET: f32 = 8.0;
+    pub(crate) const SIDEBAR_INSET: f32 = 8.0;
     /// Selected timeline rows and article code blocks.
-    pub const ROW_RADIUS: f32 = 12.0;
+    pub(crate) const ROW_RADIUS: f32 = 12.0;
     /// Selected sidebar rows and menu items.
-    pub const ITEM_RADIUS: f32 = 8.0;
+    pub(crate) const ITEM_RADIUS: f32 = 8.0;
     /// Context menus.
-    pub const MENU_RADIUS: f32 = 14.0;
+    pub(crate) const MENU_RADIUS: f32 = 14.0;
     /// Sheets.
-    pub const SHEET_RADIUS: f32 = 22.0;
+    pub(crate) const SHEET_RADIUS: f32 = 22.0;
     /// Text fields and lists inside sheets.
-    pub const FIELD_RADIUS: f32 = 9.0;
+    pub(crate) const FIELD_RADIUS: f32 = 9.0;
 }
 
 fn color(value: Rgba) -> Hsla {
@@ -96,7 +96,7 @@ fn color(value: Rgba) -> Hsla {
 impl Theme {
     /// The theme for the window's appearance, unless `BUFFER_THEME` says
     /// otherwise, with glass suited to the backdrop.
-    pub fn for_appearance(appearance: WindowAppearance, backdrop: Backdrop) -> Self {
+    pub(crate) fn for_appearance(appearance: WindowAppearance, backdrop: Backdrop) -> Self {
         let dark = match std::env::var("BUFFER_THEME").as_deref() {
             Ok("dark") => true,
             Ok("light") => false,
@@ -190,6 +190,6 @@ impl Theme {
 }
 
 /// The UI and reading font: the system sans, as `NetNewsWire` uses.
-pub const SANS: &str = if cfg!(target_os = "macos") { ".SystemUIFont" } else { "Noto Sans" };
+pub(crate) const SANS: &str = if cfg!(target_os = "macos") { ".SystemUIFont" } else { "Noto Sans" };
 /// Font for code.
-pub const MONO: &str = if cfg!(target_os = "macos") { "Menlo" } else { "DejaVu Sans Mono" };
+pub(crate) const MONO: &str = if cfg!(target_os = "macos") { "Menlo" } else { "DejaVu Sans Mono" };

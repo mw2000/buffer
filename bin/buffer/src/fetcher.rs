@@ -15,9 +15,20 @@ use ureq::ResponseExt as _;
 const USER_AGENT: &str =
     concat!("Buffer/", env!("CARGO_PKG_VERSION"), " (+https://github.com/mw2000/buffer)");
 
+/// The HTTP agent for feeds and images: Buffer's user agent, and the fetch
+/// timeout and redirect limits.
+pub(crate) fn agent() -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .timeout_global(Some(FETCH_TIMEOUT))
+        .max_redirects(FETCH_REDIRECTS_MAX)
+        .user_agent(USER_AGENT)
+        .build()
+        .into()
+}
+
 /// [`Fetcher`] over real HTTP.
 #[derive(Debug)]
-pub struct HttpFetcher {
+pub(crate) struct HttpFetcher {
     requests: flume::Sender<FetchRequest>,
     responses: flume::Receiver<FetchResponse>,
 }
@@ -25,15 +36,10 @@ pub struct HttpFetcher {
 impl HttpFetcher {
     /// Starts the workers. `wake` receives a signal whenever a response is
     /// ready, so the UI can pump without polling.
-    pub fn start(wake: &flume::Sender<()>) -> std::io::Result<Self> {
+    pub(crate) fn start(wake: &flume::Sender<()>) -> std::io::Result<Self> {
         let (requests, request_queue) = flume::bounded::<FetchRequest>(FETCH_INFLIGHT_MAX);
         let (response_queue, responses) = flume::bounded::<FetchResponse>(FETCH_INFLIGHT_MAX);
-        let agent: ureq::Agent = ureq::Agent::config_builder()
-            .timeout_global(Some(FETCH_TIMEOUT))
-            .max_redirects(FETCH_REDIRECTS_MAX)
-            .user_agent(USER_AGENT)
-            .build()
-            .into();
+        let agent = agent();
         for index in 0..FETCH_INFLIGHT_MAX {
             let worker = Worker {
                 agent: agent.clone(),

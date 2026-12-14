@@ -20,7 +20,7 @@ use crate::scheduler::Scheduler;
 use crate::source::SourceKind;
 use crate::time::Timestamp;
 
-/// Identifies one fetch.
+/// Identifies one fetch; unique for the engine's lifetime.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct RequestId(pub u64);
 
@@ -317,8 +317,8 @@ impl Engine {
     fn complete(&mut self, response: FetchResponse, now: Timestamp) -> Option<Op> {
         let inflight =
             self.inflight.remove(&response.id).expect("every response answers a request");
-        let current = self.library.source(inflight.source).map(|source| source.kind.clone());
-        if current.as_ref() != Some(&inflight.kind) {
+        let current = self.library.source(inflight.source).map(|source| &source.kind);
+        if current != Some(&inflight.kind) {
             // Removed or relocated while in flight; the response is stale.
             self.scheduler.retry_now(inflight.source, now);
             return None;

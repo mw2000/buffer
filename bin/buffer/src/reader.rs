@@ -24,7 +24,7 @@ use gpui::{
     PathPromptOptions, Subscription, Task, UniformListScrollHandle, Window, actions, px,
 };
 
-use crate::backdrop::Backdrop;
+use crate::Services;
 use crate::clock::SystemClock;
 use crate::fetcher::HttpFetcher;
 use crate::frames::Frames;
@@ -65,6 +65,7 @@ actions!(
         ShowToday,
         ShowUnread,
         ShowStarred,
+        /// Quits the app; bound to ctrl-q.
         Quit,
     ]
 );
@@ -143,11 +144,11 @@ pub fn bind_keys(cx: &mut App) {
 }
 
 /// Space below an article's last block, so its end can be read mid-screen.
-pub const ARTICLE_TAIL: f32 = 160.0;
+pub(crate) const ARTICLE_TAIL: f32 = 160.0;
 
 /// One row of the sidebar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SidebarRow {
+pub(crate) enum SidebarRow {
     /// A section heading: "Smart Feeds" or "Feeds".
     Heading(&'static str),
     /// A selectable timeline: a smart feed, a folder, or one feed.
@@ -156,80 +157,73 @@ pub enum SidebarRow {
 
 /// Unread counts of the smart feeds that need a scan to count.
 #[derive(Clone, Copy, Debug, Default)]
-pub struct SmartCounts {
-    pub today: u32,
-    pub starred: u32,
+pub(crate) struct SmartCounts {
+    pub(crate) today: u32,
+    pub(crate) starred: u32,
 }
 
 /// A transient message at the bottom of the window.
 #[derive(Clone, Debug)]
-pub struct Status {
-    pub message: String,
-    pub is_error: bool,
+pub(crate) struct Status {
+    pub(crate) message: String,
+    pub(crate) is_error: bool,
 }
 
 /// A feed being dragged in the sidebar, onto a folder or the top level.
 #[derive(Clone, Debug)]
-pub struct DraggedFeed {
-    pub id: SourceId,
-    pub name: String,
-    pub theme: Theme,
+pub(crate) struct DraggedFeed {
+    pub(crate) id: SourceId,
+    pub(crate) name: String,
+    pub(crate) theme: Theme,
 }
 
 /// Everything the reader window owns.
 pub struct Reader {
-    pub focus: FocusHandle,
-    pub theme: Theme,
-    pub clock: SystemClock,
-    pub engine: Engine,
+    pub(crate) focus: FocusHandle,
+    pub(crate) theme: Theme,
+    pub(crate) clock: SystemClock,
+    pub(crate) engine: Engine,
     fetcher: HttpFetcher,
     persistence: Persistence,
 
-    pub sidebar: Vec<SidebarRow>,
+    pub(crate) sidebar: Vec<SidebarRow>,
     /// Folders the user collapsed.
-    pub collapsed: BTreeSet<FolderId>,
+    pub(crate) collapsed: BTreeSet<FolderId>,
     /// Every listed feed in sidebar order, collapsed or not; "next unread"
     /// walks it.
     source_order: Vec<SourceId>,
-    pub counts: SmartCounts,
-    pub filter: Filter,
+    pub(crate) counts: SmartCounts,
+    pub(crate) filter: Filter,
     /// The timeline, newest first.
-    pub entries: Vec<EntryId>,
-    pub selected: Option<EntryId>,
-    pub entry_scroll: UniformListScrollHandle,
+    pub(crate) entries: Vec<EntryId>,
+    pub(crate) selected: Option<EntryId>,
+    pub(crate) entry_scroll: UniformListScrollHandle,
     /// The article pane: item 0 is the header, then one item per block.
-    pub article: ListState,
+    pub(crate) article: ListState,
     /// The article the pane was laid out for.
     article_shown: Option<Arc<Article>>,
     /// Blocks of the shown article whose images render inline; at most
     /// [`ARTICLE_IMAGES_MAX`]. Later images render as links.
-    pub inline_images: BTreeSet<usize>,
+    pub(crate) inline_images: BTreeSet<usize>,
 
-    pub sheet: Option<Sheet>,
-    pub menu: Option<Menu>,
-    pub status: Option<Status>,
+    pub(crate) sheet: Option<Sheet>,
+    pub(crate) menu: Option<Menu>,
+    pub(crate) status: Option<Status>,
     /// Clears `status`; replacing it cancels the previous timer.
     status_timer: Task<()>,
 
     /// The engine's wake-up loop; dropping it stops the loop.
     pump_task: Task<()>,
-    pub frames: Frames,
+    pub(crate) frames: Frames,
     _subscriptions: Vec<Subscription>,
 }
 
 impl Reader {
-    /// Creates the reader. `wake` fires whenever a fetch completes.
-    pub fn new(
-        engine: Engine,
-        fetcher: HttpFetcher,
-        persistence: Persistence,
-        wake: flume::Receiver<()>,
-        frames: Frames,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) -> Self {
-        let appearance = cx.observe_window_appearance(window, |this, window, cx| {
-            this.theme = Theme::for_appearance(window.appearance(), *cx.global::<Backdrop>());
+    /// The reader window's root view, on `services`.
+    pub fn new(services: Services, window: &mut Window, cx: &mut Context<'_, Self>) -> Self {
+        let Services { engine, fetcher, persistence, wake, frames, backdrop } = services;
+        let appearance = cx.observe_window_appearance(window, move |this, window, cx| {
+            this.theme = Theme::for_appearance(window.appearance(), backdrop);
             cx.notify();
         });
         let quit = cx.on_app_quit(|this, _cx| {
@@ -238,7 +232,7 @@ impl Reader {
         });
         let mut reader = Self {
             focus: cx.focus_handle(),
-            theme: Theme::for_appearance(window.appearance(), *cx.global::<Backdrop>()),
+            theme: Theme::for_appearance(window.appearance(), backdrop),
             clock: SystemClock::default(),
             engine,
             fetcher,
@@ -302,7 +296,11 @@ impl Reader {
     /// # Errors
     ///
     /// Returns why the library rejected the command; nothing changed.
-    pub fn try_run(&mut self, command: Command, cx: &mut Context<'_, Self>) -> Result<(), OpError> {
+    pub(crate) fn try_run(
+        &mut self,
+        command: Command,
+        cx: &mut Context<'_, Self>,
+    ) -> Result<(), OpError> {
         let now = self.clock.now();
         let result = self.engine.command(command, now).map(|ops| self.after_ops(&ops));
         self.pump(cx);
@@ -311,7 +309,7 @@ impl Reader {
 
     /// Runs a user command, showing why if it was rejected. Returns whether
     /// it changed anything.
-    pub fn run(&mut self, command: Command, cx: &mut Context<'_, Self>) -> bool {
+    pub(crate) fn run(&mut self, command: Command, cx: &mut Context<'_, Self>) -> bool {
         match self.try_run(command, cx) {
             Ok(()) => true,
             Err(OpError::NoChange) => false,
@@ -323,7 +321,7 @@ impl Reader {
     }
 
     /// Runs a command without pumping; for use from inside a pump.
-    pub fn run_quietly(&mut self, command: Command) {
+    pub(crate) fn run_quietly(&mut self, command: Command) {
         if let Ok(ops) = self.engine.command(command, self.clock.now()) {
             self.after_ops(&ops);
         }
@@ -365,7 +363,7 @@ impl Reader {
 
     /// Sidebar rows: the smart feeds, then top-level feeds, then each folder
     /// and, unless it is collapsed, its feeds; each sorted by name.
-    pub fn rebuild_sidebar(&mut self) {
+    pub(crate) fn rebuild_sidebar(&mut self) {
         let library = self.engine.library();
         let hidden = self.finding();
         let mut rows = vec![
@@ -460,7 +458,7 @@ impl Reader {
         self.article.reset(items);
     }
 
-    pub fn set_filter(&mut self, filter: Filter) {
+    pub(crate) fn set_filter(&mut self, filter: Filter) {
         if self.filter == filter {
             return;
         }
@@ -475,13 +473,13 @@ impl Reader {
         self.reveal_row(0);
     }
 
-    pub fn select_filter(&mut self, filter: Filter, cx: &mut Context<'_, Self>) {
+    pub(crate) fn select_filter(&mut self, filter: Filter, cx: &mut Context<'_, Self>) {
         self.set_filter(filter);
         cx.notify();
     }
 
     /// Shows an entry and marks it read.
-    pub fn select_entry(&mut self, id: EntryId, cx: &mut Context<'_, Self>) {
+    pub(crate) fn select_entry(&mut self, id: EntryId, cx: &mut Context<'_, Self>) {
         self.selected = Some(id);
         if let Some(index) = self.entries.iter().position(|listed| *listed == id) {
             self.reveal_row(index);
@@ -531,7 +529,7 @@ impl Reader {
         }
     }
 
-    pub fn is_unread(&self, id: EntryId) -> bool {
+    pub(crate) fn is_unread(&self, id: EntryId) -> bool {
         self.engine.library().entry(id).is_some_and(|entry| !entry.read)
     }
 
@@ -554,7 +552,7 @@ impl Reader {
 
     /// `NetNewsWire`'s next unread: the next unread entry in this timeline,
     /// else the first unread entry of the next feed that has one.
-    pub fn next_unread(&mut self, cx: &mut Context<'_, Self>) {
+    pub(crate) fn next_unread(&mut self, cx: &mut Context<'_, Self>) {
         if let Some(id) = self.unread_after_selection() {
             self.select_entry(id, cx);
         } else if !self.next_unread_source(cx) {
@@ -589,7 +587,7 @@ impl Reader {
     }
 
     /// Selects a feed in the sidebar, expanding its folder if needed.
-    pub fn reveal_source(&mut self, id: SourceId, cx: &mut Context<'_, Self>) {
+    pub(crate) fn reveal_source(&mut self, id: SourceId, cx: &mut Context<'_, Self>) {
         let folder = self.engine.library().source(id).and_then(|source| source.folder);
         if let Some(folder) = folder
             && self.collapsed.remove(&folder)
@@ -628,7 +626,12 @@ impl Reader {
     }
 
     /// Shows a message at the bottom of the window for a few seconds.
-    pub fn show(&mut self, message: impl Into<String>, is_error: bool, cx: &mut Context<'_, Self>) {
+    pub(crate) fn show(
+        &mut self,
+        message: impl Into<String>,
+        is_error: bool,
+        cx: &mut Context<'_, Self>,
+    ) {
         self.status = Some(Status { message: message.into(), is_error });
         let duration = if is_error { STATUS_ERROR_DURATION } else { STATUS_DURATION };
         self.status_timer = cx.spawn(async move |this, cx| {
@@ -649,7 +652,7 @@ impl Reader {
         }
     }
 
-    pub fn open_selected(&mut self, comments: bool, cx: &mut Context<'_, Self>) {
+    pub(crate) fn open_selected(&mut self, comments: bool, cx: &mut Context<'_, Self>) {
         if self.selected.is_none() {
             return;
         }
@@ -660,13 +663,13 @@ impl Reader {
         cx.notify();
     }
 
-    pub fn toggle_read_selected(&mut self, cx: &mut Context<'_, Self>) {
+    pub(crate) fn toggle_read_selected(&mut self, cx: &mut Context<'_, Self>) {
         let Some(id) = self.selected else { return };
         let Some(read) = self.engine.library().entry(id).map(|entry| entry.read) else { return };
         self.run(Command::SetRead(id, !read), cx);
     }
 
-    pub fn toggle_star_selected(&mut self, cx: &mut Context<'_, Self>) {
+    pub(crate) fn toggle_star_selected(&mut self, cx: &mut Context<'_, Self>) {
         let Some(id) = self.selected else { return };
         let Some(starred) = self.engine.library().entry(id).map(|entry| entry.starred) else {
             return;
@@ -675,7 +678,7 @@ impl Reader {
     }
 
     /// Marks the whole timeline read.
-    pub fn mark_all_read(&mut self, cx: &mut Context<'_, Self>) {
+    pub(crate) fn mark_all_read(&mut self, cx: &mut Context<'_, Self>) {
         self.run(Command::MarkRead(self.entries.clone()), cx);
         cx.notify();
     }
@@ -705,7 +708,7 @@ impl Reader {
 
     /// The folder of the selected sidebar row: the folder itself, or the
     /// folder a selected feed is in.
-    pub fn selected_folder(&self) -> Option<FolderId> {
+    pub(crate) fn selected_folder(&self) -> Option<FolderId> {
         match self.filter {
             Filter::Folder(id) => Some(id),
             Filter::Source(id) => self.engine.library().source(id).and_then(|source| source.folder),
@@ -713,7 +716,12 @@ impl Reader {
         }
     }
 
-    pub fn set_collapsed(&mut self, folder: FolderId, collapse: bool, cx: &mut Context<'_, Self>) {
+    pub(crate) fn set_collapsed(
+        &mut self,
+        folder: FolderId,
+        collapse: bool,
+        cx: &mut Context<'_, Self>,
+    ) {
         if collapse {
             // A collapsing folder takes the selection of its hidden feeds.
             if matches!(self.filter, Filter::Source(_)) && self.selected_folder() == Some(folder) {
@@ -727,7 +735,7 @@ impl Reader {
         cx.notify();
     }
 
-    pub fn toggle_folder(&mut self, folder: FolderId, cx: &mut Context<'_, Self>) {
+    pub(crate) fn toggle_folder(&mut self, folder: FolderId, cx: &mut Context<'_, Self>) {
         let collapse = !self.collapsed.contains(&folder);
         self.set_collapsed(folder, collapse, cx);
     }
@@ -740,7 +748,7 @@ impl Reader {
     }
 
     /// Moves a feed into a folder, or to the top level, as dropped.
-    pub fn move_feed(
+    pub(crate) fn move_feed(
         &mut self,
         id: SourceId,
         folder: Option<FolderId>,
@@ -755,7 +763,7 @@ impl Reader {
         cx.notify();
     }
 
-    pub fn refresh_all(&mut self, cx: &mut Context<'_, Self>) {
+    pub(crate) fn refresh_all(&mut self, cx: &mut Context<'_, Self>) {
         if self.engine.library().source_count() == 0 {
             return;
         }
@@ -775,7 +783,7 @@ impl Reader {
 
     /// Import Subscriptions: picks an OPML file, then reads and parses it
     /// off the UI thread.
-    pub fn import_opml(cx: &mut Context<'_, Self>) {
+    pub(crate) fn import_opml(cx: &mut Context<'_, Self>) {
         let picked = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -824,7 +832,7 @@ impl Reader {
     }
 
     /// Export Subscriptions: writes OPML to a file the user picks.
-    pub fn export_opml(&mut self, cx: &mut Context<'_, Self>) {
+    pub(crate) fn export_opml(&mut self, cx: &mut Context<'_, Self>) {
         let library = self.engine.library();
         let count = library.source_count();
         if count == 0 {
@@ -876,7 +884,7 @@ impl Reader {
     }
 
     /// Registers every action handler on the root element.
-    pub fn bind_actions(root: gpui::Div, cx: &mut Context<'_, Self>) -> gpui::Div {
+    pub(crate) fn bind_actions(root: gpui::Div, cx: &mut Context<'_, Self>) -> gpui::Div {
         use gpui::InteractiveElement as _;
         root.on_key_down(cx.listener(Self::on_key_down))
             .on_action(cx.listener(|this, _: &NextEntry, _, cx| this.move_entry(1, cx)))
@@ -942,7 +950,7 @@ impl Reader {
     }
 
     /// The key context for the root element.
-    pub fn key_context(&self) -> &'static str {
+    pub(crate) fn key_context(&self) -> &'static str {
         if self.sheet.is_some() || self.menu.is_some() { MODAL_CONTEXT } else { READER_CONTEXT }
     }
 }
