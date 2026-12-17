@@ -13,14 +13,11 @@ use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use buffer_core::article::{Article, Block};
-use buffer_core::engine::{Command, Engine};
-use buffer_core::library::{
-    EntryId, FolderId, Library, Op, OpError, Source, SourceId, View as Filter,
-};
-use buffer_core::limits::{ARTICLE_IMAGES_MAX, ENTRIES_MAX, OPML_BYTES_MAX};
-use buffer_core::opml;
-use buffer_core::time::Clock as _;
+use buffer_engine::{Command, Engine};
+use buffer_library::{EntryId, FolderId, Library, Op, OpError, Source, SourceId, View as Filter};
+use buffer_model::article::{Article, Block};
+use buffer_model::limits::{ARTICLE_IMAGES_MAX, ENTRIES_MAX, OPML_BYTES_MAX};
+use buffer_model::time::Clock as _;
 use gpui::{
     App, Context, FocusHandle, KeyBinding, KeyDownEvent, ListAlignment, ListState,
     PathPromptOptions, Subscription, Task, UniformListScrollHandle, Window, actions, px,
@@ -817,7 +814,7 @@ impl Reader {
 
     fn finish_import(
         &mut self,
-        result: Result<opml::OpmlImport, String>,
+        result: Result<buffer_opml::OpmlImport, String>,
         cx: &mut Context<'_, Self>,
     ) {
         let import = match result {
@@ -846,7 +843,7 @@ impl Reader {
         if count == 0 {
             return self.show("There are no subscriptions to export.", true, cx);
         }
-        let document = opml::export(library);
+        let document = buffer_opml::export(library);
         let dir =
             dirs::document_dir().or_else(dirs::home_dir).unwrap_or_else(|| PathBuf::from("."));
         let picked = cx.prompt_for_new_path(&dir, Some("Subscriptions.opml"));
@@ -965,7 +962,7 @@ impl Reader {
 
 /// Reads at most [`OPML_BYTES_MAX`] (plus one, to detect larger files) and
 /// parses it.
-fn read_opml(path: &Path) -> Result<opml::OpmlImport, String> {
+fn read_opml(path: &Path) -> Result<buffer_opml::OpmlImport, String> {
     let file = std::fs::File::open(path)
         .map_err(|error| format!("Couldn’t open {}: {error}", path.display()))?;
     let limit = u64::try_from(OPML_BYTES_MAX).unwrap_or(u64::MAX).saturating_add(1);
@@ -973,5 +970,5 @@ fn read_opml(path: &Path) -> Result<opml::OpmlImport, String> {
     file.take(limit)
         .read_to_end(&mut bytes)
         .map_err(|error| format!("Couldn’t read {}: {error}", path.display()))?;
-    opml::parse(&bytes).map_err(|error| error.to_string())
+    buffer_opml::parse(&bytes).map_err(|error| error.to_string())
 }

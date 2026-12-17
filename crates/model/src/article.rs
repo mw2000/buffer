@@ -124,7 +124,8 @@ impl Article {
 impl Block {
     /// Bytes the block holds, an image's URL included: what
     /// [`crate::limits::ARTICLE_TEXT_BYTES_MAX`] bounds.
-    pub(crate) fn text_len(&self) -> usize {
+    #[must_use]
+    pub fn text_len(&self) -> usize {
         match self {
             Self::Heading { text, .. }
             | Self::Paragraph(text)

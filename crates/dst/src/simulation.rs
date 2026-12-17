@@ -7,16 +7,16 @@
 
 use core::fmt;
 
-use buffer_core::engine::{Command, Engine};
-use buffer_core::journal::{Journal, JournalError};
-use buffer_core::library::{EntryId, FolderId, Library, Op, OpError, SourceId, View, clean_name};
-use buffer_core::limits::{
+use buffer_engine::{Command, Engine};
+use buffer_ingest::discovery::parse_input;
+use buffer_library::{EntryId, FolderId, Library, Op, OpError, SourceId, View, clean_name};
+use buffer_model::limits::{
     ENTRIES_PER_SOURCE_MAX, FOLDERS_MAX, JOURNAL_BATCH_MAX, SOURCES_MAX, TITLE_BYTES_MAX,
 };
-use buffer_core::opml;
-use buffer_core::prng::Prng;
-use buffer_core::source::{SourceKind, parse_input};
-use buffer_core::time::{Clock, Timestamp};
+use buffer_model::prng::Prng;
+use buffer_model::source::SourceKind;
+use buffer_model::time::{Clock, Timestamp};
+use buffer_storage::journal::{Journal, JournalError};
 
 use crate::disk::{DiskFaults, SimDisk};
 use crate::network::{SimClock, SimNetwork};
@@ -241,11 +241,11 @@ impl Simulation {
 
     fn import_opml(&mut self) {
         let document = random_opml(&mut self.rng);
-        let Ok(import) = opml::parse(document.as_bytes()) else { return };
+        let Ok(import) = buffer_opml::parse(document.as_bytes()) else { return };
         self.import(import);
     }
 
-    fn import(&mut self, import: opml::OpmlImport) {
+    fn import(&mut self, import: buffer_opml::OpmlImport) {
         assert!(import.feeds.len() <= SOURCES_MAX);
         let before = self.engine.library().source_count();
         let feeds = import.feeds.clone();
@@ -279,12 +279,12 @@ impl Simulation {
     /// folders. Importing it changes nothing.
     fn export_opml(&mut self) {
         let library = self.engine.library();
-        let document = opml::export(library);
+        let document = buffer_opml::export(library);
         if library.source_count() == 0 {
-            assert_eq!(opml::parse(document.as_bytes()), Err(opml::OpmlError::Empty));
+            assert_eq!(buffer_opml::parse(document.as_bytes()), Err(buffer_opml::OpmlError::Empty));
             return;
         }
-        let import = opml::parse(document.as_bytes()).expect("exported OPML parses");
+        let import = buffer_opml::parse(document.as_bytes()).expect("exported OPML parses");
         assert_eq!(import.skipped, 0);
         assert_eq!(import.feeds.len(), library.source_count());
         for feed in &import.feeds {
@@ -598,7 +598,7 @@ impl Simulation {
         self.report.fetches = self.network.counts().0;
         self.report.disk_bytes = self.disk.size();
         let data = serde_json::to_vec(&library.to_data()).expect("libraries always serialise");
-        self.report.fingerprint = buffer_core::hash::fnv1a(&[&data]);
+        self.report.fingerprint = buffer_model::hash::fnv1a(&[&data]);
         self.report
     }
 }

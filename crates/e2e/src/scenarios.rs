@@ -2,10 +2,10 @@
 
 use std::collections::HashSet;
 
-use buffer_core::engine::Command;
-use buffer_core::library::{EntryId, Library, Source, View};
-use buffer_core::opml;
-use buffer_core::source::{SourceKind, parse_input};
+use buffer_engine::Command;
+use buffer_ingest::discovery::parse_input;
+use buffer_library::{EntryId, Library, Source, View};
+use buffer_model::source::SourceKind;
 
 use crate::ensure;
 use crate::server::Server;
@@ -100,7 +100,8 @@ pub(crate) fn failures(server: &Server) -> Result<(), String> {
 /// An OPML file imports into folders, skipping duplicates, and the export
 /// of the result lists the same feeds in the same folders.
 pub(crate) fn opml(server: &Server) -> Result<(), String> {
-    let import = opml::parse(&server.body("/subscriptions.opml")).map_err(|e| e.to_string())?;
+    let import =
+        buffer_opml::parse(&server.body("/subscriptions.opml")).map_err(|e| e.to_string())?;
     ensure(import.feeds.len() == 3, || format!("{} distinct feeds", import.feeds.len()))?;
     let dir = scratch_dir("opml")?;
     let (mut stack, _) = Stack::open(&dir)?;
@@ -114,7 +115,8 @@ pub(crate) fn opml(server: &Server) -> Result<(), String> {
     let unfetched = library.sources().filter(|source| source.last_success.is_none()).count();
     ensure(unfetched == 0, || format!("{unfetched} imported feeds never fetched"))?;
 
-    let exported = opml::parse(opml::export(library).as_bytes()).map_err(|e| e.to_string())?;
+    let exported =
+        buffer_opml::parse(buffer_opml::export(library).as_bytes()).map_err(|e| e.to_string())?;
     let listed: HashSet<(SourceKind, Option<String>)> =
         exported.feeds.into_iter().map(|feed| (feed.kind, feed.folder)).collect();
     let subscribed: HashSet<(SourceKind, Option<String>)> = library
@@ -150,7 +152,7 @@ pub(crate) fn recovery(server: &Server) -> Result<(), String> {
     run(&mut stack, Command::SetStarred(starred, false))?;
     drop(stack);
 
-    let path = dir.join(buffer_core::disk::FileName::Journal.as_str());
+    let path = dir.join(buffer_storage::disk::FileName::Journal.as_str());
     let length = std::fs::metadata(&path).map_err(|error| error.to_string())?.len();
     let file = std::fs::OpenOptions::new().write(true).open(&path).map_err(|e| e.to_string())?;
     file.set_len(length.saturating_sub(3)).map_err(|error| error.to_string())?;
@@ -198,7 +200,7 @@ fn source_at<'a>(library: &'a Library, url: &str) -> Result<&'a Source, String> 
 fn entry_by_guid<'a>(
     library: &'a Library,
     guid: &str,
-) -> Result<&'a buffer_core::library::Entry, String> {
+) -> Result<&'a buffer_library::Entry, String> {
     library.entries().find(|entry| entry.guid == guid).ok_or_else(|| format!("no entry {guid}"))
 }
 

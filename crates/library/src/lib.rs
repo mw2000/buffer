@@ -1,4 +1,4 @@
-//! The library: folders, sources, entries, and read/star state.
+//! The reader's state: folders, sources, entries, and read and star state.
 //!
 //! The library changes only through [`Library::apply`], one [`Op`] at a time.
 //! Ops are deterministic: applying the same sequence to an empty library
@@ -9,17 +9,16 @@ use core::cmp::Reverse;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use serde::{Deserialize, Serialize};
-
-use crate::article::Article;
-use crate::ingest::{FetchedEntry, FetchedFeed, HnMeta};
-use crate::limits::{
+use buffer_ingest::{FetchedEntry, FetchedFeed, HnMeta};
+use buffer_model::article::Article;
+use buffer_model::limits::{
     ENTRIES_MAX, ENTRIES_PER_SOURCE_MAX, ERROR_BYTES_MAX, FEED_ITEMS_MAX, FOLDERS_MAX, SOURCES_MAX,
     TITLE_BYTES_MAX,
 };
-use crate::source::SourceKind;
-use crate::text::clean_line;
-use crate::time::Timestamp;
+use buffer_model::source::SourceKind;
+use buffer_model::text::clean_line;
+use buffer_model::time::Timestamp;
+use serde::{Deserialize, Serialize};
 
 /// Identifies a source for the lifetime of the library. Never reused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -93,7 +92,7 @@ pub struct Entry {
     /// The source it came from.
     pub source: SourceId,
     /// The feed's id for the item: unique within the source, at most
-    /// [`crate::limits::GUID_BYTES_MAX`] bytes.
+    /// [`buffer_model::limits::GUID_BYTES_MAX`] bytes.
     pub guid: String,
     /// One line, never empty; an untitled post's first words.
     pub title: String,
@@ -106,7 +105,7 @@ pub struct Entry {
     /// Last fetch that listed this entry.
     pub last_seen: Timestamp,
     /// The first paragraph as one line of at most
-    /// [`crate::limits::SUMMARY_BYTES_MAX`] bytes; empty if it became the title.
+    /// [`buffer_model::limits::SUMMARY_BYTES_MAX`] bytes; empty if it became the title.
     pub summary: String,
     /// The body, converted once at ingest; shared, never copied.
     pub article: Arc<Article>,

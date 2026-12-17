@@ -4,11 +4,11 @@
 //! A sheet takes the keyboard while it is open: Tab moves between its
 //! fields, Return presses the default button, and Escape cancels.
 
-use buffer_core::engine::Command;
-use buffer_core::library::{FolderId, OpError, SourceId, View as Filter};
-use buffer_core::limits::INPUT_BYTES_MAX;
-use buffer_core::source::parse_input;
-use buffer_core::text::truncated;
+use buffer_engine::Command;
+use buffer_ingest::discovery::parse_input;
+use buffer_library::{FolderId, OpError, SourceId, View as Filter};
+use buffer_model::limits::INPUT_BYTES_MAX;
+use buffer_model::text::truncated;
 use gpui::{Context, Keystroke};
 
 use crate::reader::Reader;

@@ -21,9 +21,9 @@ mod view;
 use std::path::PathBuf;
 use std::time::Instant;
 
-use buffer_core::engine::Engine;
-use buffer_core::journal::Journal;
-use buffer_core::time::Clock as _;
+use buffer_engine::Engine;
+use buffer_model::time::Clock as _;
+use buffer_storage::journal::Journal;
 use gpui::WindowBackgroundAppearance;
 
 pub use crate::assets::Assets;

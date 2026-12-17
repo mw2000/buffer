@@ -19,11 +19,12 @@
 //! for it, and a failed write is healed by compacting rather than by trying to
 //! patch a journal of unknown content.
 
-use crate::disk::{Disk, DiskError, FileName};
-use crate::library::{Library, LibraryData, Op};
-use crate::limits::{
+use buffer_library::{Library, LibraryData, Op};
+use buffer_model::limits::{
     JOURNAL_BATCH_MAX, JOURNAL_COMPACT_BYTES, JOURNAL_RECORD_BYTES_MAX, SNAPSHOT_BYTES_MAX,
 };
+
+use crate::disk::{Disk, DiskError, FileName};
 use crate::metrics::metrics;
 
 const RECORD_MAGIC: u32 = 0x4255_464A; // "BUFJ"

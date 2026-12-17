@@ -1,0 +1,21 @@
+[package]
+name = "buffer-ingest"
+description = "Turns untrusted web input into bounded Buffer data: feeds, articles, and feed addresses."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+buffer-model.workspace = true
+ego-tree.workspace = true
+feed-rs.workspace = true
+regex.workspace = true
+scraper.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+url.workspace = true
+
+[lints]
+workspace = true

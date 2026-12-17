@@ -6,17 +6,17 @@
 
 use std::collections::HashSet;
 
-use buffer_core::engine::{Command, Engine, FetchError, FetchRequest, FetchResponse, Fetcher};
-use buffer_core::html::{to_article, to_plain_line};
-use buffer_core::ingest::{FetchedFeed, IngestError, ingest};
-use buffer_core::library::{Library, View};
-use buffer_core::limits::{
+use buffer_engine::{Command, Engine, FetchError, FetchRequest, FetchResponse, Fetcher};
+use buffer_ingest::discovery::parse_input;
+use buffer_ingest::html::{to_article, to_plain_line};
+use buffer_ingest::{FetchedFeed, IngestError, ingest};
+use buffer_library::{Library, View};
+use buffer_model::limits::{
     ARTICLE_BLOCKS_MAX, ENTRIES_PER_SOURCE_MAX, FEED_ITEMS_MAX, GUID_BYTES_MAX, SOURCES_MAX,
     SUMMARY_BYTES_MAX, URL_BYTES_MAX,
 };
-use buffer_core::opml;
-use buffer_core::source::{SourceKind, parse_input};
-use buffer_core::time::Timestamp;
+use buffer_model::source::SourceKind;
+use buffer_model::time::Timestamp;
 use url::Url;
 
 use crate::journal;
@@ -256,11 +256,11 @@ impl Fetcher for Canned {
 /// Parses the input as OPML, imports it, and checks that exporting the
 /// library lists exactly what it subscribed to.
 fn check_opml(input: &[u8]) -> u64 {
-    let import = match opml::parse(input) {
+    let import = match buffer_opml::parse(input) {
         Ok(import) => import,
-        Err(opml::OpmlError::TooLarge(_)) => return 1,
-        Err(opml::OpmlError::Malformed(_)) => return 2,
-        Err(opml::OpmlError::Empty) => return 3,
+        Err(buffer_opml::OpmlError::TooLarge(_)) => return 1,
+        Err(buffer_opml::OpmlError::Malformed(_)) => return 2,
+        Err(buffer_opml::OpmlError::Empty) => return 3,
     };
     assert!(!import.feeds.is_empty() && import.feeds.len() <= SOURCES_MAX);
     let kinds: HashSet<&SourceKind> = import.feeds.iter().map(|feed| &feed.kind).collect();
@@ -279,7 +279,8 @@ fn check_opml(input: &[u8]) -> u64 {
     library.assert_invariants();
     assert!(library.source_count() <= feeds);
     if library.source_count() > 0 {
-        let exported = opml::parse(opml::export(library).as_bytes()).expect("exports parse");
+        let exported =
+            buffer_opml::parse(buffer_opml::export(library).as_bytes()).expect("exports parse");
         let listed: HashSet<SourceKind> =
             exported.feeds.into_iter().map(|feed| feed.kind).collect();
         let subscribed: HashSet<SourceKind> =

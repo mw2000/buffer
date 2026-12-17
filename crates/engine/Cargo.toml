@@ -1,0 +1,22 @@
+[package]
+name = "buffer-engine"
+description = "Buffer's IO-free engine: commands, fetch scheduling, and fetch results turned into ops."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+buffer-ingest.workspace = true
+buffer-library.workspace = true
+buffer-model.workspace = true
+buffer-opml.workspace = true
+opentelemetry.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+url.workspace = true
+
+[lints]
+workspace = true

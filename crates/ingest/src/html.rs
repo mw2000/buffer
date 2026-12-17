@@ -5,16 +5,15 @@
 //! nested deeper than [`HTML_DEPTH_MAX`] still contribute text, but no
 //! structure, so hostile nesting costs nothing but bytes.
 
-use scraper::Html;
-use scraper::node::{Element, Node};
-use url::Url;
-
-use crate::article::{Article, Block, ListMarker, RichText, Span, SpanStyle};
-use crate::limits::{
+use buffer_model::article::{Article, Block, ListMarker, RichText, Span, SpanStyle};
+use buffer_model::limits::{
     ARTICLE_BLOCKS_MAX, ARTICLE_TEXT_BYTES_MAX, BLOCK_SPANS_MAX, HTML_DEPTH_MAX, INDENT_DEPTH_MAX,
     URL_BYTES_MAX,
 };
-use crate::text::clean_line;
+use buffer_model::text::clean_line;
+use scraper::Html;
+use scraper::node::{Element, Node};
+use url::Url;
 
 /// Converts an HTML fragment into an article. Relative links resolve against
 /// `base`. Never fails: unknown markup degrades to text.

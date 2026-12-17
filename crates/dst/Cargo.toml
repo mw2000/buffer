@@ -13,7 +13,12 @@ name = "sim"
 path = "src/main.rs"
 
 [dependencies]
-buffer-core.workspace = true
+buffer-engine.workspace = true
+buffer-ingest.workspace = true
+buffer-library.workspace = true
+buffer-model.workspace = true
+buffer-opml.workspace = true
+buffer-storage.workspace = true
 jiff.workspace = true
 serde_json.workspace = true
 url.workspace = true

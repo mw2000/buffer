@@ -7,7 +7,7 @@
 use std::time::{Duration, Instant};
 
 use buffer::{Reader, Services, bind_keys};
-use buffer_core::library::{Library, View};
+use buffer_library::{Library, View};
 use gpui::{AnyWindowHandle, TestAppContext, WindowHandle};
 
 use crate::ensure;

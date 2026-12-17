@@ -8,10 +8,10 @@
 use core::time::Duration;
 use std::collections::BTreeMap;
 
-use crate::library::{Library, SourceId};
-use crate::limits::{BACKOFF_BASE, BACKOFF_MAX, FETCH_FAILURES_MAX, FETCH_INFLIGHT_MAX};
-use crate::prng::Prng;
-use crate::time::Timestamp;
+use buffer_library::{Library, SourceId};
+use buffer_model::limits::{BACKOFF_BASE, BACKOFF_MAX, FETCH_FAILURES_MAX, FETCH_INFLIGHT_MAX};
+use buffer_model::prng::Prng;
+use buffer_model::time::Timestamp;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Slot {

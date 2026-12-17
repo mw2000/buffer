@@ -1,7 +1,7 @@
 //! Byte-level mutations, drawn from a seeded [`Prng`] so every input a run
 //! tries can be reproduced from the seed.
 
-use buffer_core::prng::Prng;
+use buffer_model::prng::Prng;
 
 /// Largest input the fuzzer builds; parsers see bodies up to this size.
 pub(crate) const INPUT_BYTES_MAX: usize = 64 * 1024;

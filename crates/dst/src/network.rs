@@ -4,11 +4,11 @@ use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
-use buffer_core::engine::{FetchRequest, FetchResponse, Fetcher, RequestId};
-use buffer_core::ingest::ingest;
-use buffer_core::limits::FETCH_INFLIGHT_MAX;
-use buffer_core::prng::Prng;
-use buffer_core::time::{Clock, Timestamp};
+use buffer_engine::{FetchRequest, FetchResponse, Fetcher, RequestId};
+use buffer_ingest::ingest;
+use buffer_model::limits::FETCH_INFLIGHT_MAX;
+use buffer_model::prng::Prng;
+use buffer_model::time::{Clock, Timestamp};
 
 use crate::web::SimWeb;
 
@@ -90,7 +90,10 @@ impl Fetcher for SimNetwork {
         self.assert_unique(request.id);
         let now = self.clock.now();
         let (latency, page) = self.web.get(&request.url, now, &mut self.rng);
-        assert!(latency <= buffer_core::limits::FETCH_TIMEOUT, "fetcher contract: bounded latency");
+        assert!(
+            latency <= buffer_model::limits::FETCH_TIMEOUT,
+            "fetcher contract: bounded latency"
+        );
         let result =
             page.and_then(|page| Ok(ingest(&request.kind, &page.served_from, &page.body)?));
         if let Ok(feed) = &result {

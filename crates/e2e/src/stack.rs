@@ -5,10 +5,10 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use buffer::{FsDisk, HttpFetcher};
-use buffer_core::engine::{Command, Engine};
-use buffer_core::journal::{Journal, Recovery};
-use buffer_core::library::{Library, Op, OpError};
-use buffer_core::time::Timestamp;
+use buffer_engine::{Command, Engine};
+use buffer_library::{Library, Op, OpError};
+use buffer_model::time::Timestamp;
+use buffer_storage::journal::{Journal, Recovery};
 
 /// Longest a scenario waits for its fetches to finish.
 pub(crate) const SETTLE_TIMEOUT: Duration = Duration::from_secs(30);

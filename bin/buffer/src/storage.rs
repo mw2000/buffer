@@ -6,10 +6,10 @@ use std::io::{ErrorKind, Write as _};
 use std::path::{Path, PathBuf};
 use std::thread::JoinHandle;
 
-use buffer_core::disk::{Disk, DiskError, FileName};
-use buffer_core::journal::Journal;
-use buffer_core::library::Op;
-use buffer_core::limits::{JOURNAL_BATCH_MAX, JOURNAL_QUEUE_MAX};
+use buffer_library::Op;
+use buffer_model::limits::{JOURNAL_BATCH_MAX, JOURNAL_QUEUE_MAX};
+use buffer_storage::disk::{Disk, DiskError, FileName};
+use buffer_storage::journal::Journal;
 
 /// [`Disk`] backed by two files in one directory.
 #[derive(Debug)]

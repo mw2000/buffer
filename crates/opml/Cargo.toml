@@ -1,0 +1,18 @@
+[package]
+name = "buffer-opml"
+description = "OPML import and export of Buffer's subscriptions."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+buffer-library.workspace = true
+buffer-model.workspace = true
+quick-xml.workspace = true
+thiserror.workspace = true
+url.workspace = true
+
+[lints]
+workspace = true

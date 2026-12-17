@@ -1,4 +1,4 @@
-//! OPML import and export, the way readers trade subscription lists.
+//! OPML import and export of subscriptions, the way readers trade them.
 //!
 //! Folders are outlines without a feed URL. Buffer's folders do not nest,
 //! so, as in `NetNewsWire`, a feed nested several folders deep is imported
@@ -6,13 +6,12 @@
 
 use core::fmt::Write as _;
 
+use buffer_library::{FolderId, Library, clean_name};
+use buffer_model::limits::{OPML_BYTES_MAX, OPML_DEPTH_MAX, SOURCES_MAX, URL_BYTES_MAX};
+use buffer_model::source::SourceKind;
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::{Reader, XmlVersion};
 use url::Url;
-
-use crate::library::{Library, clean_name};
-use crate::limits::{OPML_BYTES_MAX, OPML_DEPTH_MAX, SOURCES_MAX, URL_BYTES_MAX};
-use crate::source::SourceKind;
 
 /// One feed listed in an OPML document.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -156,12 +155,7 @@ pub fn export(library: &Library) -> String {
     out
 }
 
-fn write_feeds(
-    out: &mut String,
-    library: &Library,
-    folder: Option<crate::library::FolderId>,
-    indent: &str,
-) {
+fn write_feeds(out: &mut String, library: &Library, folder: Option<FolderId>, indent: &str) {
     let mut sources: Vec<_> = library.sources_in(folder).collect();
     sources.sort_by_cached_key(|source| (source.name().to_lowercase(), source.id));
     for source in sources {

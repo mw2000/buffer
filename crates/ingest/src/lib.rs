@@ -1,27 +1,31 @@
-//! Turning fetched bytes into normalised, bounded entries.
+//! Turns untrusted web input into bounded Buffer data: feed documents into
+//! entries, article HTML into the article model, and pages or typed text into
+//! feed addresses.
 //!
 //! [`ingest`] is a pure function: the app runs it on fetch worker threads, the
 //! simulator runs it inline. Its output is small and already rendered (see
-//! [`crate::article`]), so the UI thread only ever merges finished data.
+//! [`buffer_model::article`]), so the UI thread only ever merges finished data.
+
+pub mod discovery;
+pub mod html;
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use feed_rs::model::{Entry, Feed, Link, Text};
-use scraper::Html;
-use serde::{Deserialize, Serialize};
-use url::Url;
-
-use crate::article::{Article, Block};
-use crate::hash::fnv1a;
-use crate::html::{to_article, to_plain_line};
-use crate::limits::{
+use buffer_model::article::{Article, Block};
+use buffer_model::hash::fnv1a;
+use buffer_model::limits::{
     FEED_BYTES_MAX, FEED_ITEMS_MAX, GUID_BYTES_MAX, SUMMARY_BYTES_MAX, TITLE_BYTES_MAX,
     URL_BYTES_MAX,
 };
-use crate::source::SourceKind;
-use crate::text::{clean_line, truncated};
-use crate::time::Timestamp;
+use buffer_model::source::SourceKind;
+use buffer_model::text::{clean_line, truncated};
+use buffer_model::time::Timestamp;
+use feed_rs::model::{Entry, Feed, Link, Text};
+use serde::{Deserialize, Serialize};
+use url::Url;
+
+use crate::html::{to_article, to_plain_line};
 
 /// A successfully parsed feed document.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -322,7 +326,7 @@ fn not_a_feed(body: &[u8], base: Option<&Url>, reason: &str) -> IngestError {
     let head = String::from_utf8_lossy(truncated_bytes(body, 512 * 1024));
     let looks_like_html = head.trim_start().get(..512).unwrap_or(&head).to_ascii_lowercase();
     let is_html = looks_like_html.contains("<html") || looks_like_html.contains("<!doctype html");
-    if is_html && let Some(url) = discover_feed_link(&head, base) {
+    if is_html && let Some(url) = discovery::feed_link(&head, base) {
         return IngestError::FeedLink { url };
     }
     IngestError::NotAFeed { reason: clean_line(reason, 160) }
@@ -330,27 +334,4 @@ fn not_a_feed(body: &[u8], base: Option<&Url>, reason: &str) -> IngestError {
 
 fn truncated_bytes(bytes: &[u8], max: usize) -> &[u8] {
     &bytes[..bytes.len().min(max)]
-}
-
-fn discover_feed_link(html: &str, base: Option<&Url>) -> Option<String> {
-    const FEED_TYPES: [&str; 3] =
-        ["application/rss+xml", "application/atom+xml", "application/feed+json"];
-    let document = Html::parse_document(html);
-    document.tree.nodes().find_map(|node| {
-        let element = node.value().as_element()?;
-        let is_alternate = element.name() == "link"
-            && element.attr("rel").is_some_and(|rel| rel.eq_ignore_ascii_case("alternate"))
-            && element.attr("type").is_some_and(|kind| FEED_TYPES.contains(&kind.trim()));
-        if !is_alternate {
-            return None;
-        }
-        let href = element.attr("href")?;
-        let url = match base {
-            Some(base) => base.join(href).ok()?,
-            None => Url::parse(href).ok()?,
-        };
-        let allowed = matches!(url.scheme(), "http" | "https");
-        let url: String = url.into();
-        (allowed && url.len() <= URL_BYTES_MAX).then_some(url)
-    })
 }

@@ -1,93 +1,10 @@
-//! What a source *is*, and how the Add Feed sheet's text becomes one.
+//! Finding a feed's address: from the text typed into the Add Feed sheet,
+//! or from the `<link rel="alternate">` of a web page served instead of a feed.
 
-use core::fmt;
-use core::time::Duration;
-
-use serde::{Deserialize, Serialize};
+use buffer_model::limits::{INPUT_BYTES_MAX, URL_BYTES_MAX};
+use buffer_model::source::SourceKind;
+use scraper::Html;
 use url::Url;
-
-use crate::limits::{INPUT_BYTES_MAX, REFRESH_INTERVAL, REFRESH_INTERVAL_HN, URL_BYTES_MAX};
-
-/// A kind of source, with everything needed to fetch it.
-///
-/// Every source is a feed the user added. Two kinds get small conveniences
-/// that work for anyone: Substack publications (added by name) and Hacker
-/// News feeds (points, comment counts, and a link to the discussion).
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum SourceKind {
-    /// A Hacker News feed from hnrss.org or news.ycombinator.com.
-    HackerNews {
-        /// Absolute URL of the feed document.
-        url: String,
-    },
-    /// A Substack publication, by host: `name.substack.com` or a custom domain.
-    Substack {
-        /// Lowercase host name serving the publication.
-        host: String,
-    },
-    /// Any other RSS, Atom, or JSON feed.
-    Feed {
-        /// Absolute http(s) URL of the feed document.
-        url: String,
-    },
-}
-
-impl SourceKind {
-    /// The URL of the feed document to fetch.
-    #[must_use]
-    pub fn feed_url(&self) -> String {
-        match self {
-            Self::Substack { host } => format!("https://{host}/feed"),
-            Self::HackerNews { url } | Self::Feed { url } => url.clone(),
-        }
-    }
-
-    /// The name shown before the first successful fetch.
-    #[must_use]
-    pub fn default_title(&self) -> String {
-        match self {
-            Self::Substack { host } => {
-                host.strip_suffix(".substack.com").unwrap_or(host).to_owned()
-            }
-            Self::HackerNews { .. } => "Hacker News".to_owned(),
-            Self::Feed { url } => Url::parse(url)
-                .ok()
-                .and_then(|url| {
-                    url.host_str().map(|host| host.trim_start_matches("www.").to_owned())
-                })
-                .unwrap_or_else(|| url.clone()),
-        }
-    }
-
-    /// How often to refresh this source when it is healthy.
-    #[must_use]
-    pub fn refresh_interval(&self) -> Duration {
-        match self {
-            Self::HackerNews { .. } => REFRESH_INTERVAL_HN,
-            Self::Substack { .. } | Self::Feed { .. } => REFRESH_INTERVAL,
-        }
-    }
-
-    /// Classifies a feed URL, recognising Hacker News and Substack.
-    #[must_use]
-    pub fn from_feed_url(url: &Url) -> Self {
-        let host = url.host_str().unwrap_or_default().to_ascii_lowercase();
-        let host = host.strip_prefix("www.").unwrap_or(&host);
-        let mut url = url.clone();
-        url.set_fragment(None);
-        match host {
-            "hnrss.org" | "news.ycombinator.com" => Self::HackerNews { url: url.into() },
-            host if host.ends_with(".substack.com") => Self::Substack { host: host.to_owned() },
-            _ => Self::Feed { url: url.into() },
-        }
-    }
-}
-
-impl fmt::Display for SourceKind {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.default_title())
-    }
-}
 
 /// Why text typed into the Add Feed sheet is not a feed address.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -172,4 +89,29 @@ fn substack(name_or_url: &str) -> Result<SourceKind, InputError> {
         return Err(InputError::Unrecognised(name_or_url.to_owned()));
     }
     Ok(SourceKind::Substack { host: format!("{name}.substack.com") })
+}
+
+/// The first `<link rel="alternate">` feed a web page names, resolved against
+/// `base` and bounded, if it is http(s).
+pub(crate) fn feed_link(html: &str, base: Option<&Url>) -> Option<String> {
+    const FEED_TYPES: [&str; 3] =
+        ["application/rss+xml", "application/atom+xml", "application/feed+json"];
+    let document = Html::parse_document(html);
+    document.tree.nodes().find_map(|node| {
+        let element = node.value().as_element()?;
+        let is_alternate = element.name() == "link"
+            && element.attr("rel").is_some_and(|rel| rel.eq_ignore_ascii_case("alternate"))
+            && element.attr("type").is_some_and(|kind| FEED_TYPES.contains(&kind.trim()));
+        if !is_alternate {
+            return None;
+        }
+        let href = element.attr("href")?;
+        let url = match base {
+            Some(base) => base.join(href).ok()?,
+            None => Url::parse(href).ok()?,
+        };
+        let allowed = matches!(url.scheme(), "http" | "https");
+        let url: String = url.into();
+        (allowed && url.len() <= URL_BYTES_MAX).then_some(url)
+    })
 }

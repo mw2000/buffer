@@ -8,7 +8,12 @@ repository.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-buffer-core.workspace = true
+buffer-engine.workspace = true
+buffer-ingest.workspace = true
+buffer-library.workspace = true
+buffer-model.workspace = true
+buffer-opml.workspace = true
+buffer-storage.workspace = true
 dirs.workspace = true
 flume.workspace = true
 futures.workspace = true

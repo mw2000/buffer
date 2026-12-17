@@ -1,6 +1,18 @@
 [workspace]
 resolver = "3"
-members = ["bin/buffer", "crates/core", "crates/dst", "crates/e2e", "crates/fuzz", "crates/xattr"]
+members = [
+    "bin/buffer",
+    "crates/dst",
+    "crates/e2e",
+    "crates/engine",
+    "crates/fuzz",
+    "crates/ingest",
+    "crates/library",
+    "crates/model",
+    "crates/opml",
+    "crates/storage",
+    "crates/xattr",
+]
 
 [workspace.package]
 version = "0.2.0"
@@ -11,7 +23,12 @@ rust-version = "1.90"
 
 [workspace.dependencies]
 buffer = { path = "bin/buffer" }
-buffer-core = { path = "crates/core" }
+buffer-engine = { path = "crates/engine" }
+buffer-ingest = { path = "crates/ingest" }
+buffer-library = { path = "crates/library" }
+buffer-model = { path = "crates/model" }
+buffer-opml = { path = "crates/opml" }
+buffer-storage = { path = "crates/storage" }
 
 crc32fast = "1.5"
 dirs = "6"

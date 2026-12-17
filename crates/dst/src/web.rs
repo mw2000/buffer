@@ -9,11 +9,11 @@
 use core::fmt::Write as _;
 use core::time::Duration;
 
-use buffer_core::engine::FetchError;
-use buffer_core::hash::fnv1a;
-use buffer_core::limits::{FEED_BYTES_MAX, HTML_DEPTH_MAX};
-use buffer_core::prng::Prng;
-use buffer_core::time::Timestamp;
+use buffer_engine::FetchError;
+use buffer_model::hash::fnv1a;
+use buffer_model::limits::{FEED_BYTES_MAX, HTML_DEPTH_MAX};
+use buffer_model::prng::Prng;
+use buffer_model::time::Timestamp;
 
 /// Simulated time starts here (2026-01-01), so feeds have plausible dates.
 pub const SIM_EPOCH: Timestamp = Timestamp(1_767_225_600_000);
@@ -170,7 +170,7 @@ fn network_fault(rng: &mut Prng) -> Option<(Duration, Result<Vec<u8>, FetchError
             Duration::from_millis(rng.range(1..500)),
             Err(FetchError::Network("connection reset".into())),
         ),
-        50..80 => (buffer_core::limits::FETCH_TIMEOUT, Err(FetchError::Timeout)),
+        50..80 => (buffer_model::limits::FETCH_TIMEOUT, Err(FetchError::Timeout)),
         80..110 => (
             Duration::from_millis(rng.range(20..500)),
             Err(FetchError::Status(*rng.pick(&[429, 500, 503]))),

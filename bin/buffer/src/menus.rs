@@ -3,9 +3,9 @@
 //! A menu is plain data: its items and where it opened. `view` draws it and
 //! routes clicks and keys back here, to [`Reader::choose`].
 
-use buffer_core::engine::Command;
-use buffer_core::library::{EntryId, FolderId, SourceId, View as Filter};
-use buffer_core::time::Clock as _;
+use buffer_engine::Command;
+use buffer_library::{EntryId, FolderId, SourceId, View as Filter};
+use buffer_model::time::Clock as _;
 use gpui::{ClipboardItem, Context, Pixels, Point};
 
 use crate::reader::Reader;

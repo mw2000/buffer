@@ -160,7 +160,7 @@ fn save(target: &str, seed: u64, iteration: u64, input: &[u8]) -> PathBuf {
 
 /// Gives each target its own stream from one seed.
 fn hash_name(name: &str) -> u64 {
-    buffer_core::hash::fnv1a(&[name.as_bytes()])
+    buffer_model::hash::fnv1a(&[name.as_bytes()])
 }
 
 fn parse_args(args: Vec<String>) -> Result<Args, String> {

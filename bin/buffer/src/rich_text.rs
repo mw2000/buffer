@@ -2,7 +2,7 @@
 
 use core::ops::Range;
 
-use buffer_core::article::{RichText, SpanStyle};
+use buffer_model::article::{RichText, SpanStyle};
 use gpui::{
     AnyElement, ElementId, FontStyle, FontWeight, HighlightStyle, InteractiveText, IntoElement,
     SharedString, StyledText,

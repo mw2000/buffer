@@ -6,8 +6,8 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
-use buffer_core::disk::{Disk, DiskError, FileName};
-use buffer_core::prng::Prng;
+use buffer_model::prng::Prng;
+use buffer_storage::disk::{Disk, DiskError, FileName};
 
 #[derive(Clone, Debug, Default)]
 struct File {

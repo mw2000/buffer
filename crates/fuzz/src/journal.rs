@@ -11,12 +11,12 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::OnceLock;
 
-use buffer_core::disk::{Disk, DiskError, FileName};
-use buffer_core::engine::{Command, Engine};
-use buffer_core::ingest::ingest;
-use buffer_core::journal::Journal;
-use buffer_core::library::{Library, Op, View};
-use buffer_core::source::SourceKind;
+use buffer_engine::{Command, Engine};
+use buffer_ingest::ingest;
+use buffer_library::{Library, Op, View};
+use buffer_model::source::SourceKind;
+use buffer_storage::disk::{Disk, DiskError, FileName};
+use buffer_storage::journal::Journal;
 
 use crate::targets::{Canned, FEED_URL, NOW};
 

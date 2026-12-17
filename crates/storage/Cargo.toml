@@ -1,6 +1,6 @@
 [package]
-name = "buffer-core"
-description = "Deterministic, IO-free core of the Buffer RSS reader."
+name = "buffer-storage"
+description = "Crash-safe storage for Buffer's library: a journal with snapshots and recovery, over an injected disk."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,18 +8,13 @@ repository.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+buffer-library.workspace = true
+buffer-model.workspace = true
 crc32fast.workspace = true
-ego-tree.workspace = true
-feed-rs.workspace = true
 opentelemetry.workspace = true
-quick-xml.workspace = true
-regex.workspace = true
-scraper.workspace = true
-serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
-url.workspace = true
 
 [lints]
 workspace = true

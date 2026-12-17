@@ -3,10 +3,10 @@
 
 use std::time::Instant;
 
-use buffer_core::article::{Block, ListMarker};
-use buffer_core::library::{Entry, EntryId, FolderId, Source, View as Filter};
-use buffer_core::limits::ENTRIES_MAX;
-use buffer_core::time::{Clock as _, Timestamp};
+use buffer_library::{Entry, EntryId, FolderId, Source, View as Filter};
+use buffer_model::article::{Block, ListMarker};
+use buffer_model::limits::ENTRIES_MAX;
+use buffer_model::time::{Clock as _, Timestamp};
 use gpui::{
     AnyElement, ClickEvent, Context, Font, FontWeight, Hsla, ImageSource, IntoElement, MouseButton,
     MouseDownEvent, ParentElement, Pixels, Render, SharedString, Stateful, Styled, TextRun, Window,

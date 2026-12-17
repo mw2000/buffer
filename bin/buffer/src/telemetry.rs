@@ -46,9 +46,9 @@ impl Telemetry {
             .build();
         let meter = SdkMeterProvider::builder().with_resource(resource).with_reader(reader).build();
         opentelemetry::global::set_meter_provider(meter.clone());
-        let otel = tracing_opentelemetry::layer()
-            .with_tracer(tracer.tracer("buffer"))
-            .with_filter(EnvFilter::new("info,buffer=debug,buffer_core=debug"));
+        let otel = tracing_opentelemetry::layer().with_tracer(tracer.tracer("buffer")).with_filter(
+            EnvFilter::new("info,buffer=debug,buffer_engine=debug,buffer_storage=debug"),
+        );
         tracing_subscriber::registry().with(fmt).with(otel).init();
         Self { tracer: Some(tracer), meter: Some(meter) }
     }

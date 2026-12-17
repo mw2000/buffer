@@ -5,9 +5,9 @@
 //! of blocking worker threads over a bounded queue, so pictures share no
 //! threads with feed fetches and never touch the UI thread.
 
-use buffer_core::library::Source;
-use buffer_core::limits::{IMAGE_BYTES_MAX, IMAGE_FETCH_INFLIGHT_MAX, IMAGE_QUEUE_MAX};
-use buffer_core::source::SourceKind;
+use buffer_library::Source;
+use buffer_model::limits::{IMAGE_BYTES_MAX, IMAGE_FETCH_INFLIGHT_MAX, IMAGE_QUEUE_MAX};
+use buffer_model::source::SourceKind;
 use futures::FutureExt as _;
 use futures::channel::oneshot;
 use futures::future::BoxFuture;

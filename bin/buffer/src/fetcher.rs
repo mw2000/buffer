@@ -4,12 +4,12 @@
 //! thread; the UI receives finished [`FetchResponse`]s. Every channel is
 //! bounded by [`FETCH_INFLIGHT_MAX`], which the engine never exceeds.
 
-use buffer_core::engine::{FetchError, FetchRequest, FetchResponse, Fetcher};
-use buffer_core::ingest::{IngestError, ingest};
-use buffer_core::limits::{
+use buffer_engine::{FetchError, FetchRequest, FetchResponse, Fetcher};
+use buffer_ingest::{IngestError, ingest};
+use buffer_model::limits::{
     ERROR_BYTES_MAX, FEED_BYTES_MAX, FETCH_INFLIGHT_MAX, FETCH_REDIRECTS_MAX, FETCH_TIMEOUT,
 };
-use buffer_core::text::clean_line;
+use buffer_model::text::clean_line;
 use ureq::ResponseExt as _;
 
 const USER_AGENT: &str =
@@ -100,7 +100,7 @@ impl Worker {
 fn fetch(
     agent: &ureq::Agent,
     request: &FetchRequest,
-) -> Result<buffer_core::ingest::FetchedFeed, FetchError> {
+) -> Result<buffer_ingest::FetchedFeed, FetchError> {
     let limit = u64::try_from(FEED_BYTES_MAX).unwrap_or(u64::MAX);
     let mut response = agent.get(&request.url).call().map_err(fetch_error)?;
     let served_from = response.get_uri().to_string();

@@ -1,0 +1,18 @@
+[package]
+name = "buffer-library"
+description = "The Buffer reader's state: folders, sources, and entries, changed only by ops."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+buffer-ingest.workspace = true
+buffer-model.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+url.workspace = true
+
+[lints]
+workspace = true

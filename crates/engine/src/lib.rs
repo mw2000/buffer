@@ -1,24 +1,27 @@
-//! The engine: library, scheduler, and fetches in flight, driven by the
-//! caller's clock and fetcher.
+//! The IO-free engine: the live library, fetch scheduling, and fetches in
+//! flight, driven by the caller's clock and [`Fetcher`].
 //!
 //! The engine performs no IO. Callers hand it the time, user commands, and a
 //! [`Fetcher`]; it returns the [`Op`]s it applied, which the caller then
 //! journals. The app drives it from the UI thread (every call is cheap,
 //! bounded, in-memory work); the simulator drives it from a seeded loop.
 
+mod metrics;
+mod scheduler;
+
 use std::collections::BTreeMap;
 
+use buffer_ingest::{FetchedFeed, IngestError};
+use buffer_library::{EntryId, FolderId, Library, Op, OpError, SourceId};
+use buffer_model::limits::{FETCH_INFLIGHT_MAX, RESPONSES_PER_PUMP_MAX, SOURCES_MAX};
+use buffer_model::prng::Prng;
+use buffer_model::source::SourceKind;
+use buffer_model::time::Timestamp;
+use buffer_opml::OpmlFeed;
 use serde::{Deserialize, Serialize};
 
-use crate::ingest::{FetchedFeed, IngestError};
-use crate::library::{EntryId, FolderId, Library, Op, OpError, SourceId};
-use crate::limits::{FETCH_INFLIGHT_MAX, RESPONSES_PER_PUMP_MAX, SOURCES_MAX};
 use crate::metrics::metrics;
-use crate::opml::OpmlFeed;
-use crate::prng::Prng;
 use crate::scheduler::Scheduler;
-use crate::source::SourceKind;
-use crate::time::Timestamp;
 
 /// Identifies one fetch; unique for the engine's lifetime.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -31,7 +34,7 @@ pub struct FetchRequest {
     pub id: RequestId,
     /// The source being fetched.
     pub source: SourceId,
-    /// The source's kind, which tells [`crate::ingest::ingest`] how to parse.
+    /// The source's kind, which tells [`buffer_ingest::ingest`] how to parse.
     pub kind: SourceKind,
     /// The URL to fetch.
     pub url: String,
@@ -52,7 +55,7 @@ pub enum FetchError {
     /// Connection, TLS, or DNS failure.
     #[error("network error: {0}")]
     Network(String),
-    /// The fetch exceeded [`crate::limits::FETCH_TIMEOUT`].
+    /// The fetch exceeded [`buffer_model::limits::FETCH_TIMEOUT`].
     #[error("timed out")]
     Timeout,
     /// The server answered with a non-success status.
@@ -66,7 +69,7 @@ pub enum FetchError {
 /// The network port.
 ///
 /// Contract: every submitted request eventually produces exactly one
-/// response, within [`crate::limits::FETCH_TIMEOUT`] of submission (real
+/// response, within [`buffer_model::limits::FETCH_TIMEOUT`] of submission (real
 /// time for the app, simulated time for the simulator). Responses may arrive
 /// in any order. `submit` is never called with more than
 /// [`FETCH_INFLIGHT_MAX`] requests outstanding.

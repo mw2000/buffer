@@ -3,7 +3,7 @@
 use core::cell::Cell;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use buffer_core::time::{Clock, Timestamp};
+use buffer_model::time::{Clock, Timestamp};
 
 /// System time, clamped so it never goes backwards (the [`Clock`] contract)
 /// even if the user or NTP moves the wall clock.

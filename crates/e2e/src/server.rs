@@ -9,7 +9,7 @@ use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use buffer_core::limits::FEED_BYTES_MAX;
+use buffer_model::limits::FEED_BYTES_MAX;
 
 /// Longest request line or header the server reads.
 const LINE_BYTES_MAX: usize = 8 * 1024;
