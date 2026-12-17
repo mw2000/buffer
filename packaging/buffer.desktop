@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Buffer
+GenericName=Feed Reader
+Comment=Read RSS, Atom, and JSON feeds
+Exec=buffer
+Icon=buffer
+Terminal=false
+Categories=Network;News;Feed;
+Keywords=RSS;Atom;feed;news;reader;
+StartupWMClass=buffer

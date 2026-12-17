@@ -28,6 +28,39 @@ A fast, keyboard-first RSS reader for the desktop, written in Rust on
 - **Local.** Sources, read/unread state, and stars live in a crash-safe
   journal on your disk. No account, no sync.
 
+## Installing on NixOS
+
+Add the flake to your system flake and enable the module:
+
+```nix
+{
+  inputs.buffer.url = "github:mw2000/buffer";
+
+  outputs = { nixpkgs, buffer, ... }: {
+    nixosConfigurations.my-machine = nixpkgs.lib.nixosSystem {
+      system = "x86_64-linux";
+      modules = [
+        ./configuration.nix
+        buffer.nixosModules.default
+        { programs.buffer.enable = true; }
+      ];
+    };
+  };
+}
+```
+
+Or try it without installing, or install it into your profile:
+
+```sh
+nix run github:mw2000/buffer
+nix profile install github:mw2000/buffer
+```
+
+The package installs a desktop entry and icon, so Buffer shows up in app
+launchers. `overlays.default` adds `pkgs.buffer` if you prefer an overlay.
+For development, `nix develop` gives a shell with the toolchain and system
+libraries, where `cargo run --release --bin buffer` works.
+
 ## Running it
 
 ```sh
