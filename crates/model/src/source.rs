@@ -6,7 +6,7 @@ use core::time::Duration;
 use serde::{Deserialize, Serialize};
 use url::Url;
 
-use crate::limits::{REFRESH_INTERVAL, REFRESH_INTERVAL_HN};
+use crate::{REFRESH_INTERVAL, REFRESH_INTERVAL_HN};
 
 /// A kind of source, with everything needed to fetch it.
 ///

@@ -10,8 +10,7 @@ rust-version.workspace = true
 [dependencies]
 buffer-io.workspace = true
 buffer-ui.workspace = true
-dirs.workspace = true
-gpui.workspace = true
+
 tracing.workspace = true
 
 [lints]

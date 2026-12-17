@@ -8,8 +8,8 @@ repository.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-serde.workspace = true
 url.workspace = true
+serde = { workspace = true, features = ["derive", "rc"] }
 
 [lints]
 workspace = true

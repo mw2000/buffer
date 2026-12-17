@@ -6,15 +6,16 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
-use buffer_model::prng::Prng;
-use buffer_storage::disk::{Disk, DiskError, FileName};
+use buffer_model::Prng;
+use buffer_storage::{Disk, DiskError, FileName};
 
+/// One simulated file.
 #[derive(Clone, Debug, Default)]
-struct File {
+pub struct File {
     /// Bytes that survive a crash.
-    durable: Vec<u8>,
+    pub durable: Vec<u8>,
     /// Bytes appended since the last sync; a crash keeps a random prefix.
-    volatile: Vec<u8>,
+    pub volatile: Vec<u8>,
 }
 
 /// Fault rates, in percent per operation.
@@ -33,14 +34,20 @@ pub struct DiskFaults {
 #[derive(Clone, Debug)]
 pub struct SimDisk(Rc<RefCell<DiskState>>);
 
+/// The files behind a [`SimDisk`], and its luck.
 #[derive(Debug)]
-struct DiskState {
-    files: BTreeMap<FileName, File>,
-    rng: Prng,
-    faults: DiskFaults,
+pub struct DiskState {
+    /// The two library files.
+    pub files: BTreeMap<FileName, File>,
+    /// Decides faults and what a crash keeps.
+    pub rng: Prng,
+    /// How often each operation fails.
+    pub faults: DiskFaults,
 }
 
 impl SimDisk {
+    /// An empty disk with these fault rates.
+    #[must_use]
     pub fn new(seed: u64, faults: DiskFaults) -> Self {
         Self(Rc::new(RefCell::new(DiskState {
             files: BTreeMap::new(),
@@ -49,6 +56,7 @@ impl SimDisk {
         })))
     }
 
+    /// Changes the fault rates, as the quiet phase does.
     pub fn set_faults(&self, faults: DiskFaults) {
         self.0.borrow_mut().faults = faults;
     }
@@ -60,6 +68,7 @@ impl SimDisk {
     }
 
     /// Total bytes the process can currently see.
+    #[must_use]
     pub fn size(&self) -> usize {
         self.0.borrow().files.values().map(|file| file.durable.len() + file.volatile.len()).sum()
     }

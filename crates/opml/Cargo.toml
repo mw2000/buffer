@@ -8,11 +8,12 @@ repository.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-buffer-library.workspace = true
 buffer-model.workspace = true
+buffer-library.workspace = true
+
+url.workspace = true
 quick-xml.workspace = true
 thiserror.workspace = true
-url.workspace = true
 
 [lints]
 workspace = true

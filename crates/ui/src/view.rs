@@ -4,32 +4,27 @@
 use std::time::Instant;
 
 use buffer_library::{Entry, EntryId, FolderId, Source, View as Filter};
-use buffer_model::article::{Block, ListMarker};
-use buffer_model::limits::ENTRIES_MAX;
-use buffer_model::source::SourceKind;
-use buffer_model::time::{Clock as _, Timestamp};
+use buffer_model::{Block, Clock as _, ENTRIES_MAX, ListMarker, SourceKind, Timestamp};
 use gpui::{
     AnyElement, ClickEvent, Context, Font, FontWeight, Hsla, ImageSource, IntoElement, MouseButton,
     MouseDownEvent, ParentElement, Pixels, Render, SharedString, Stateful, Styled, TextRun, Window,
     div, font, img, list, point, prelude::*, px, retain_all, svg, uniform_list,
 };
 
-use crate::glass::{self, Elevation};
-use crate::menus::MenuTarget;
-use crate::overlays::button;
-use crate::reader::{ARTICLE_TAIL, DraggedFeed, Reader, SidebarRow};
-use crate::rich_text;
-use crate::theme::{MONO, SANS, Theme, shape};
+use crate::{
+    ARTICLE_TAIL, Controls, DraggedFeed, Elevation, Glass, MONO, MenuTarget, Reader, RichTextView,
+    SANS, Shape, SidebarRow, Theme,
+};
 
 /// The sidebar column, including the inset around its floating panel.
-const SIDEBAR_WIDTH: f32 = 236.0 + 2.0 * shape::SIDEBAR_INSET;
+const SIDEBAR_WIDTH: f32 = 236.0 + 2.0 * Shape::SIDEBAR_INSET;
 const TIMELINE_WIDTH: f32 = 380.0;
 /// The floating toolbars' band; content scrolls underneath it.
 const TOOLBAR_HEIGHT: f32 = 52.0;
 /// The sidebar's controls share the toolbar row's centre line, as in
 /// `NetNewsWire` 7: their band starts below the panel's inset and rim, so it
 /// is shorter by both, top and bottom.
-const SIDEBAR_CONTROLS_HEIGHT: f32 = TOOLBAR_HEIGHT - 2.0 * (shape::SIDEBAR_INSET + 1.0);
+const SIDEBAR_CONTROLS_HEIGHT: f32 = TOOLBAR_HEIGHT - 2.0 * (Shape::SIDEBAR_INSET + 1.0);
 /// The fade under a floating toolbar reaches a little below it.
 const TOOLBAR_FADE: f32 = TOOLBAR_HEIGHT + 14.0;
 const TOOL_SIZE: f32 = 30.0;
@@ -51,7 +46,8 @@ const ROW_INSET: f32 = 8.0;
 const ROW_PADDING_RIGHT: f32 = 14.0;
 const ROW_ICON_GAP: f32 = 10.0;
 
-type Listener = Box<dyn Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static>;
+/// A click handler for a toolbar button.
+pub type Listener = Box<dyn Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static>;
 
 impl Render for Reader {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
@@ -81,10 +77,10 @@ impl Render for Reader {
 impl Render for DraggedFeed {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<'_, Self>) -> impl IntoElement {
         let theme = self.theme;
-        glass::surface(&theme, theme.glass, Elevation::Menu)
+        Glass::surface(&theme, theme.glass, Elevation::Menu)
             .px_3()
             .py_1()
-            .rounded(px(shape::ITEM_RADIUS))
+            .rounded(px(Shape::ITEM_RADIUS))
             .font_family(SANS)
             .text_size(px(13.0))
             .text_color(theme.sidebar_text)
@@ -96,7 +92,7 @@ impl Reader {
     /// Scrolls timeline row `index` to just under the floating header,
     /// unless it is already fully in view. GPUI's `scroll_to_item` misplaces
     /// rows in a list with padding, so the offset is set directly.
-    pub(crate) fn reveal_row(&self, index: usize) {
+    pub fn reveal_row(&self, index: usize) {
         assert!(index < ENTRIES_MAX);
         let state = self.entry_scroll.0.borrow();
         let handle = &state.base_handle;
@@ -146,10 +142,12 @@ impl Reader {
                     .flex()
                     .gap_3()
                     .child(
-                        button(&theme, "welcome-import", "Import Subscriptions…", false)
+                        Controls::button(&theme, "welcome-import", "Import Subscriptions…", false)
                             .on_click(import),
                     )
-                    .child(button(&theme, "welcome-add", "Add Feed…", true).on_click(add)),
+                    .child(
+                        Controls::button(&theme, "welcome-add", "Add Feed…", true).on_click(add),
+                    ),
             )
             .child(
                 div()
@@ -174,12 +172,12 @@ impl Reader {
             this.open_menu(MenuTarget::AddButton, event.position(), cx);
         });
         let has_feeds = self.engine.library().source_count() > 0;
-        let panel = glass::surface(&theme, theme.sidebar, Elevation::Resting)
+        let panel = Glass::surface(&theme, theme.sidebar, Elevation::Resting)
             .size_full()
             .flex()
             .flex_col()
             .overflow_hidden()
-            .rounded(px(shape::SIDEBAR_RADIUS));
+            .rounded(px(Shape::SIDEBAR_RADIUS));
         let panel = panel
             .child(
                 div()
@@ -191,7 +189,7 @@ impl Reader {
                     .justify_end()
                     .gap_1()
                     .when(has_feeds, |bar| {
-                        bar.child(tool(
+                        bar.child(Self::tool(
                             &theme,
                             "refresh",
                             "refresh.svg",
@@ -199,7 +197,7 @@ impl Reader {
                             Box::new(refresh),
                         ))
                     })
-                    .child(tool(&theme, "add", "plus.svg", theme.icon, Box::new(add))),
+                    .child(Self::tool(&theme, "add", "plus.svg", theme.icon, Box::new(add))),
             )
             .child(
                 div()
@@ -225,7 +223,7 @@ impl Reader {
                     .one_line()
                     .child(summary)
             }));
-        div().w(px(SIDEBAR_WIDTH)).flex_none().h_full().p(px(shape::SIDEBAR_INSET)).child(panel)
+        div().w(px(SIDEBAR_WIDTH)).flex_none().h_full().p(px(Shape::SIDEBAR_INSET)).child(panel)
     }
 
     /// `NetNewsWire` shows progress at the foot of the sidebar only while
@@ -259,7 +257,7 @@ impl Reader {
                 // The Feeds heading takes feeds dropped out of their folder.
                 return if label == "Feeds" {
                     heading
-                        .rounded(px(shape::ITEM_RADIUS))
+                        .rounded(px(Shape::ITEM_RADIUS))
                         .drag_over::<DraggedFeed>(move |style, _, _, _| style.bg(theme.hover))
                         .on_drop(cx.listener(|this, feed: &DraggedFeed, _, cx| {
                             this.move_feed(feed.id, None, cx);
@@ -308,7 +306,7 @@ impl Reader {
             .h(px(SIDEBAR_ROW_HEIGHT))
             .pl(indent)
             .pr(px(10.0))
-            .rounded(px(shape::ITEM_RADIUS))
+            .rounded(px(Shape::ITEM_RADIUS))
             .cursor_pointer()
             .text_color(theme.sidebar_text)
             .when(selected, |row| row.bg(theme.sidebar_selected))
@@ -360,19 +358,21 @@ impl Reader {
                 cx.stop_propagation();
                 this.toggle_folder(folder, cx);
             }))
-            .child(icon_svg(icon, 11.0, theme.sidebar_dim))
+            .child(Self::icon_svg(icon, 11.0, theme.sidebar_dim))
             .into_any_element()
     }
 
     fn sidebar_icon(&self, filter: Filter, source: Option<&Source>) -> AnyElement {
         let theme = self.theme;
         match filter {
-            Filter::Today => icon_svg("sun.svg", 16.0, theme.icon_today),
-            Filter::All | Filter::Unread => icon_svg("all-unread.svg", 16.0, theme.icon_folder),
-            Filter::Starred => icon_svg("star-fill.svg", 16.0, theme.icon_star),
-            Filter::Folder(_) => icon_svg("folder.svg", 16.0, theme.icon_folder),
+            Filter::Today => Self::icon_svg("sun.svg", 16.0, theme.icon_today),
+            Filter::All | Filter::Unread => {
+                Self::icon_svg("all-unread.svg", 16.0, theme.icon_folder)
+            }
+            Filter::Starred => Self::icon_svg("star-fill.svg", 16.0, theme.icon_star),
+            Filter::Folder(_) => Self::icon_svg("folder.svg", 16.0, theme.icon_folder),
             Filter::Source(_) => match source {
-                Some(source) => favicon(source, 16.0, &theme),
+                Some(source) => Self::favicon(source, 16.0, &theme),
                 None => div().into_any_element(),
             },
         }
@@ -438,9 +438,9 @@ impl Reader {
             .border_r_1()
             .border_color(theme.divider)
             .child(body)
-            .child(glass::fade(&theme, TOOLBAR_FADE))
+            .child(Glass::fade(&theme, TOOLBAR_FADE))
             .child(
-                floating_toolbar()
+                Self::floating_toolbar()
                     .pl(px(ROW_INSET + ROW_DOT_COLUMN))
                     .pr(px(ROW_INSET + 4.0))
                     .child(
@@ -462,7 +462,7 @@ impl Reader {
                                     .child(format!("{unread} unread")),
                             ),
                     )
-                    .child(glass::capsule(&theme).child(tool(
+                    .child(Glass::capsule(&theme).child(Self::tool(
                         &theme,
                         "mark-all-read",
                         "mark-all-read.svg",
@@ -539,13 +539,13 @@ impl Reader {
             (theme.title, theme.secondary)
         };
         let (title, title_lines) =
-            clamp_lines(&entry.title, FontWeight::SEMIBOLD, ROW_TITLE_LINES_MAX, window);
+            Self::clamp_lines(&entry.title, FontWeight::SEMIBOLD, ROW_TITLE_LINES_MAX, window);
         let summary_lines = ROW_TEXT_LINES - title_lines;
-        let summary = row_summary(entry);
+        let summary = Self::row_summary(entry);
         let summary = if summary.is_empty() {
             summary
         } else {
-            clamp_lines(&summary, FontWeight::NORMAL, summary_lines, window).0
+            Self::clamp_lines(&summary, FontWeight::NORMAL, summary_lines, window).0
         };
         let feed = source.map(|source| source.name().to_owned()).unwrap_or_default();
         let feed = match &entry.hn {
@@ -555,7 +555,7 @@ impl Reader {
         let cell = div()
             .size_full()
             .flex()
-            .rounded(px(shape::ROW_RADIUS))
+            .rounded(px(Shape::ROW_RADIUS))
             .pt(px(6.0))
             .pb(px(8.0))
             .pr(px(ROW_PADDING_RIGHT))
@@ -569,7 +569,7 @@ impl Reader {
                 ),
             )
             .child(div().flex_none().pt(px(2.0)).child(match source {
-                Some(source) => favicon(source, ROW_ICON, &theme),
+                Some(source) => Self::favicon(source, ROW_ICON, &theme),
                 None => div().size(px(ROW_ICON)).into_any_element(),
             }))
             .child(
@@ -610,12 +610,12 @@ impl Reader {
                             .child(
                                 div()
                                     .flex_none()
-                                    .child(timeline_date(entry.published, self.clock.now())),
+                                    .child(Self::timeline_date(entry.published, self.clock.now())),
                             ),
                     ),
             )
             .when(entry.starred, |cell| {
-                cell.child(div().flex_none().pt(px(2.0)).child(icon_svg(
+                cell.child(div().flex_none().pt(px(2.0)).child(Self::icon_svg(
                     "star-fill.svg",
                     11.0,
                     if selected { theme.on_selection } else { theme.icon_star },
@@ -668,7 +668,7 @@ impl Reader {
                 .into_any_element(),
         };
         pane.child(content)
-            .when(entry.is_some(), |pane| pane.child(glass::fade(&theme, TOOLBAR_FADE)))
+            .when(entry.is_some(), |pane| pane.child(Glass::fade(&theme, TOOLBAR_FADE)))
             .child(self.render_detail_toolbar(entry, cx))
     }
 
@@ -693,19 +693,25 @@ impl Reader {
         let open = cx.listener(|this, _: &ClickEvent, _, cx| this.open_selected(false, cx));
         // `NetNewsWire` groups the article commands in one capsule at the
         // pane's leading edge.
-        floating_toolbar().px(px(12.0)).child(
-            glass::capsule(&theme)
-                .child(tool(
+        Self::floating_toolbar().px(px(12.0)).child(
+            Glass::capsule(&theme)
+                .child(Self::tool(
                     &theme,
                     "toggle-read",
                     read_icon,
                     enabled(theme.icon),
                     Box::new(toggle_read),
                 ))
-                .child(tool(&theme, "star", star_icon, enabled(star_color), Box::new(star)))
-                .child(tool(&theme, "next-unread", "next-unread.svg", theme.icon, Box::new(next)))
+                .child(Self::tool(&theme, "star", star_icon, enabled(star_color), Box::new(star)))
+                .child(Self::tool(
+                    &theme,
+                    "next-unread",
+                    "next-unread.svg",
+                    theme.icon,
+                    Box::new(next),
+                ))
                 .when(has_comments, |bar| {
-                    bar.child(tool(
+                    bar.child(Self::tool(
                         &theme,
                         "comments",
                         "comments.svg",
@@ -713,7 +719,13 @@ impl Reader {
                         Box::new(comments),
                     ))
                 })
-                .child(tool(&theme, "open", "compass.svg", enabled(theme.icon), Box::new(open))),
+                .child(Self::tool(
+                    &theme,
+                    "open",
+                    "compass.svg",
+                    enabled(theme.icon),
+                    Box::new(open),
+                )),
         )
     }
 
@@ -727,9 +739,9 @@ impl Reader {
             let block = index - 1;
             match entry.article.blocks.get(block) {
                 Some(Block::Image { alt, url }) if self.inline_images.contains(&block) => {
-                    render_image(block, alt, url, &self.theme)
+                    Self::render_image(block, alt, url, &self.theme)
                 }
-                Some(other) => render_block(block, other, &self.theme),
+                Some(other) => Self::render_block(block, other, &self.theme),
                 None => div().into_any_element(),
             }
         };
@@ -750,10 +762,10 @@ impl Reader {
         let theme = self.theme;
         let source = self.engine.library().source(entry.source);
         let feed = source.map(|source| source.name().to_owned()).unwrap_or_default();
-        let mut dateline = full_date(entry.published);
+        let mut dateline = Self::full_date(entry.published);
         if let Some(hn) = &entry.hn {
-            let points = plural(hn.points.unwrap_or(0), "point");
-            let comments = plural(hn.comments.unwrap_or(0), "comment");
+            let points = Self::plural(hn.points.unwrap_or(0), "point");
+            let comments = Self::plural(hn.comments.unwrap_or(0), "comment");
             dateline = format!("{dateline} · {points} · {comments}");
         }
         let link_post = entry.article.blocks.is_empty();
@@ -785,7 +797,7 @@ impl Reader {
                                 div().text_color(theme.article_title).one_line().child(author)
                             })),
                     )
-                    .children(source.map(|source| favicon(source, 48.0, &theme))),
+                    .children(source.map(|source| Self::favicon(source, 48.0, &theme))),
             )
             .child(
                 div()
@@ -832,7 +844,7 @@ impl Reader {
         let status = self
             .status
             .clone()
-            .unwrap_or_else(|| crate::reader::Status { message: String::new(), is_error: false });
+            .unwrap_or_else(|| crate::Status { message: String::new(), is_error: false });
         let color = if status.is_error { theme.danger } else { theme.title };
         div().absolute().bottom_5().left_0().right_0().flex().justify_center().child(
             div()
@@ -855,9 +867,12 @@ impl Reader {
 }
 
 /// What the right edge of a feed row shows.
-enum Trailing {
+pub enum Trailing {
+    /// An unread count; nothing when zero.
     Count(u32),
+    /// A fetch is in flight.
     Busy,
+    /// The last fetch failed.
     Failed,
 }
 
@@ -873,238 +888,18 @@ impl Trailing {
     }
 }
 
-/// The timeline summary. Hacker News items have no text, so they show
-/// the linked site and the discussion size instead.
-fn row_summary(entry: &Entry) -> String {
-    let Some(hn) = &entry.hn else { return entry.summary.clone() };
-    let comments = plural(hn.comments.unwrap_or(0), "comment");
-    let host = entry.url.as_deref().and_then(|url| url.split_once("://")).and_then(|(_, rest)| {
-        rest.split(['/', '?', '#']).next().map(|host| host.trim_start_matches("www."))
-    });
-    match host {
-        Some(host) if host != "news.ycombinator.com" => format!("{host} · {comments}"),
-        _ => comments,
-    }
-}
-
-/// Wraps `text` to the timeline cell's text width and cuts it after at
-/// most `lines_max` lines, ending a cut on a word with an ellipsis.
-/// Returns the text and the lines it fills.
-///
-/// GPUI's own `line_clamp` ellipsis truncates to `lines × width` of unwrapped
-/// text, which overflows the last line whenever words wrap early; cutting
-/// at the real wrap boundaries never does.
-fn clamp_lines(
-    text: &str,
-    weight: FontWeight,
-    lines_max: usize,
-    window: &Window,
-) -> (String, usize) {
-    assert!(lines_max >= 1);
-    let width = TIMELINE_WIDTH
-        - 2.0 * ROW_INSET
-        - ROW_DOT_COLUMN
-        - ROW_ICON
-        - ROW_ICON_GAP
-        - ROW_PADDING_RIGHT;
-    let run = TextRun {
-        len: text.len(),
-        font: Font { weight, ..font(SANS) },
-        color: gpui::black(),
-        background_color: None,
-        underline: None,
-        strikethrough: None,
-    };
-    let shaped = window.text_system().shape_text(
-        SharedString::from(text.to_owned()),
-        px(ROW_FONT_SIZE),
-        &[run],
-        Some(px(width)),
-        None,
-    );
-    let Some(line) = shaped.ok().and_then(|lines| lines.into_iter().next()) else {
-        return (text.to_owned(), 1);
-    };
-    let boundaries = line.wrap_boundaries();
-    let Some(boundary) = boundaries.get(lines_max - 1) else {
-        return (text.to_owned(), boundaries.len() + 1);
-    };
-    let runs = &line.unwrapped_layout.runs;
-    let cut = runs
-        .get(boundary.run_ix)
-        .and_then(|run| run.glyphs.get(boundary.glyph_ix))
-        .map_or(text.len(), |glyph| glyph.index);
-    let kept = text.get(..cut).unwrap_or(text).trim_end();
-    // Drop the last word so the ellipsis has room on the last line.
-    let kept = kept.rsplit_once(char::is_whitespace).map_or(kept, |(head, _)| head);
-    let kept = kept.trim_end_matches(|c: char| c.is_whitespace() || ",;:-–—".contains(c));
-    (format!("{kept}…"), lines_max)
-}
-
-/// A toolbar floating over the top of its pane's content.
-fn floating_toolbar() -> gpui::Div {
-    div().absolute().top_0().left_0().right_0().h(px(TOOLBAR_HEIGHT)).flex().items_center()
-}
-
-fn tool(
-    theme: &Theme,
-    id: &'static str,
-    icon: &'static str,
-    color: Hsla,
-    on_click: Listener,
-) -> impl IntoElement {
-    div()
-        .id(id)
-        .size(px(TOOL_SIZE))
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded_full()
-        .cursor_pointer()
-        .hover(|button| button.bg(theme.hover))
-        .active(|button| button.bg(theme.pressed))
-        .on_click(on_click)
-        .child(icon_svg(icon, 17.0, color))
-}
-
-fn icon_svg(name: &'static str, size: f32, color: Hsla) -> AnyElement {
-    svg()
-        .path(SharedString::from(format!("icons/{name}")))
-        .size(px(size))
-        .flex_none()
-        .text_color(color)
-        .into_any_element()
-}
-
-/// The feed's favicon, or its initial on a tile while it loads or if the
-/// site has none.
-fn favicon(source: &Source, size: f32, theme: &Theme) -> AnyElement {
-    let initial: SharedString =
-        source.name().chars().next().map_or('·', |c| c.to_ascii_uppercase()).to_string().into();
-    let tile_color = theme.sidebar_dim;
-    let tile = move || {
-        div()
-            .size(px(size))
-            .rounded(px(size / 8.0))
-            .bg(tile_color.opacity(0.25))
-            .flex()
-            .items_center()
-            .justify_center()
-            .text_size(px(size * 0.6))
-            .font_weight(FontWeight::BOLD)
-            .text_color(tile_color)
-            .child(initial.clone())
-            .into_any_element()
-    };
-    let Some(url) = favicon_url(source) else { return tile() };
-    img(ImageSource::from(url))
-        .size(px(size))
-        .flex_none()
-        .rounded(px(size / 8.0))
-        .with_fallback(tile.clone())
-        .with_loading(tile)
-        .into_any_element()
-}
-
-fn render_image(index: usize, alt: &str, url: &str, theme: &Theme) -> AnyElement {
-    let label: SharedString = if alt.is_empty() { "Image".into() } else { alt.to_owned().into() };
-    let link = theme.link;
-    let target = url.to_owned();
-    div()
-        .id(("image", index))
-        .pb_4()
-        .cursor_pointer()
-        .on_click(move |_, _, cx| cx.open_url(&target))
-        .child(
-            img(ImageSource::from(SharedString::from(url.to_owned()))).max_w_full().with_fallback(
-                move || div().text_color(link).child(label.clone()).into_any_element(),
-            ),
-        )
-        .into_any_element()
-}
-
-fn render_block(index: usize, block: &Block, theme: &Theme) -> AnyElement {
-    let body = div().text_size(px(16.0)).line_height(px(25.0)).text_color(theme.article_body);
-    match block {
-        Block::Heading { level, text } => {
-            let (size, line) = match level {
-                1 => (22.0, 29.0),
-                2 => (19.0, 26.0),
-                3 => (17.0, 24.0),
-                _ => (16.0, 23.0),
-            };
-            body.pt_3()
-                .pb_2()
-                .text_size(px(size))
-                .line_height(px(line))
-                .font_weight(FontWeight::BOLD)
-                .child(rich_text::element(("block", index), text, theme))
-                .into_any_element()
-        }
-        Block::Paragraph(text) => {
-            body.pb_4().child(rich_text::element(("block", index), text, theme)).into_any_element()
-        }
-        Block::Quote { depth, text } => body
-            .pb_4()
-            .ml(indent(*depth - 1))
-            .pl_4()
-            .border_l_4()
-            .border_color(theme.quote_bar)
-            .child(rich_text::element(("block", index), text, theme))
-            .into_any_element(),
-        Block::ListItem { depth, marker, text } => {
-            let marker = match marker {
-                ListMarker::Bullet => "•".to_owned(),
-                ListMarker::Number(number) => format!("{number}."),
-                ListMarker::Continuation => String::new(),
-            };
-            body.pb_2()
-                .pl(indent(*depth - 1))
-                .flex()
-                .child(div().w(px(26.0)).flex_none().text_color(theme.dateline).child(marker))
-                .child(div().flex_1().min_w_0().child(rich_text::element(
-                    ("block", index),
-                    text,
-                    theme,
-                )))
-                .into_any_element()
-        }
-        Block::Code(code) => div()
-            .mb_4()
-            .p_4()
-            .rounded(px(shape::ITEM_RADIUS))
-            .bg(theme.code_bg)
-            .text_color(theme.article_body)
-            .font_family(MONO)
-            .text_size(px(13.0))
-            .line_height(px(20.0))
-            .child(SharedString::from(code.clone()))
-            .into_any_element(),
-        Block::Image { alt, url } => {
-            // Past the inline limit: a link.
-            let label = if alt.is_empty() { "Image".to_owned() } else { format!("Image: {alt}") };
-            let url = url.clone();
-            div()
-                .id(("image", index))
-                .mb_4()
-                .text_color(theme.link)
-                .cursor_pointer()
-                .on_click(move |_, _, cx| cx.open_url(&url))
-                .child(label)
-                .into_any_element()
-        }
-        Block::Rule => div().my_6().h(px(1.0)).bg(theme.rule).into_any_element(),
-    }
-}
-
 /// Text helpers. GPUI's `truncate()` (nowrap) reuses a max-content
 /// measurement and never applies the ellipsis; clamping wrapped lines
 /// measures against the real width and ends with one.
-trait Clamp: Styled + Sized {
+pub trait Clamp: Styled + Sized {
+    /// Wraps to at most `lines` lines, ending with an ellipsis.
+    #[must_use]
     fn clamped(self, lines: usize) -> Self {
         self.overflow_hidden().line_clamp(lines).text_ellipsis()
     }
 
+    /// One line, ending with an ellipsis.
+    #[must_use]
     fn one_line(self) -> Self {
         self.clamped(1)
     }
@@ -1112,48 +907,280 @@ trait Clamp: Styled + Sized {
 
 impl<T: Styled> Clamp for T {}
 
-fn plural(count: u32, noun: &str) -> String {
-    if count == 1 { format!("1 {noun}") } else { format!("{count} {noun}s") }
-}
-
-fn indent(depth: u8) -> Pixels {
-    px(f32::from(depth) * 20.0)
-}
-
-fn instant(timestamp: Timestamp) -> Option<jiff::ZonedDateTime> {
-    let millis = i64::try_from(timestamp.0).ok()?;
-    let instant = jiff::Timestamp::from_millisecond(millis).ok()?;
-    Some(instant.to_zoned_datetime(jiff::tz::TimeZone::system()))
-}
-
-/// `NetNewsWire`'s timeline date: the time for today, else the date.
-fn timeline_date(published: Timestamp, now: Timestamp) -> String {
-    let (Some(published), Some(now)) = (instant(published), instant(now)) else {
-        return String::new();
-    };
-    if published.date() == now.date() {
-        published.strftime("%-I:%M %p").to_string()
-    } else if published.year() == now.year() {
-        published.strftime("%b %-d").to_string()
-    } else {
-        published.strftime("%b %-d, %Y").to_string()
+impl Reader {
+    /// The timeline summary. Hacker News items have no text, so they show
+    /// the linked site and the discussion size instead.
+    fn row_summary(entry: &Entry) -> String {
+        let Some(hn) = &entry.hn else { return entry.summary.clone() };
+        let comments = Self::plural(hn.comments.unwrap_or(0), "comment");
+        let host =
+            entry.url.as_deref().and_then(|url| url.split_once("://")).and_then(|(_, rest)| {
+                rest.split(['/', '?', '#']).next().map(|host| host.trim_start_matches("www."))
+            });
+        match host {
+            Some(host) if host != "news.ycombinator.com" => format!("{host} · {comments}"),
+            _ => comments,
+        }
     }
-}
 
-fn full_date(published: Timestamp) -> String {
-    instant(published)
-        .map(|date| date.strftime("%b %-d, %Y at %-I:%M %p").to_string())
-        .unwrap_or_default()
-}
+    /// Wraps `text` to the timeline cell's text width and cuts it after at
+    /// most `lines_max` lines, ending a cut on a word with an ellipsis.
+    /// Returns the text and the lines it fills.
+    ///
+    /// GPUI's own `line_clamp` ellipsis truncates to `lines × width` of unwrapped
+    /// text, which overflows the last line whenever words wrap early; cutting
+    /// at the real wrap boundaries never does.
+    fn clamp_lines(
+        text: &str,
+        weight: FontWeight,
+        lines_max: usize,
+        window: &Window,
+    ) -> (String, usize) {
+        assert!(lines_max >= 1);
+        let width = TIMELINE_WIDTH
+            - 2.0 * ROW_INSET
+            - ROW_DOT_COLUMN
+            - ROW_ICON
+            - ROW_ICON_GAP
+            - ROW_PADDING_RIGHT;
+        let run = TextRun {
+            len: text.len(),
+            font: Font { weight, ..font(SANS) },
+            color: gpui::black(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let shaped = window.text_system().shape_text(
+            SharedString::from(text.to_owned()),
+            px(ROW_FONT_SIZE),
+            &[run],
+            Some(px(width)),
+            None,
+        );
+        let Some(line) = shaped.ok().and_then(|lines| lines.into_iter().next()) else {
+            return (text.to_owned(), 1);
+        };
+        let boundaries = line.wrap_boundaries();
+        let Some(boundary) = boundaries.get(lines_max - 1) else {
+            return (text.to_owned(), boundaries.len() + 1);
+        };
+        let runs = &line.unwrapped_layout.runs;
+        let cut = runs
+            .get(boundary.run_ix)
+            .and_then(|run| run.glyphs.get(boundary.glyph_ix))
+            .map_or(text.len(), |glyph| glyph.index);
+        let kept = text.get(..cut).unwrap_or(text).trim_end();
+        // Drop the last word so the ellipsis has room on the last line.
+        let kept = kept.rsplit_once(char::is_whitespace).map_or(kept, |(head, _)| head);
+        let kept = kept.trim_end_matches(|c: char| c.is_whitespace() || ",;:-–—".contains(c));
+        (format!("{kept}…"), lines_max)
+    }
 
-/// The site's own `/favicon.ico`. Asking the site, not a favicon service,
-/// keeps the reading list private.
-fn favicon_url(source: &Source) -> Option<SharedString> {
-    let site = match &source.kind {
-        SourceKind::HackerNews { .. } => "https://news.ycombinator.com".to_owned(),
-        kind => source.site_url.clone().unwrap_or_else(|| kind.feed_url()),
-    };
-    let (scheme, rest) = site.split_once("://")?;
-    let host = rest.split(['/', '?', '#']).next().filter(|host| !host.is_empty())?;
-    Some(format!("{scheme}://{host}/favicon.ico").into())
+    /// A toolbar floating over the top of its pane's content.
+    fn floating_toolbar() -> gpui::Div {
+        div().absolute().top_0().left_0().right_0().h(px(TOOLBAR_HEIGHT)).flex().items_center()
+    }
+
+    fn tool(
+        theme: &Theme,
+        id: &'static str,
+        icon: &'static str,
+        color: Hsla,
+        on_click: Listener,
+    ) -> impl IntoElement {
+        div()
+            .id(id)
+            .size(px(TOOL_SIZE))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_full()
+            .cursor_pointer()
+            .hover(|button| button.bg(theme.hover))
+            .active(|button| button.bg(theme.pressed))
+            .on_click(on_click)
+            .child(Self::icon_svg(icon, 17.0, color))
+    }
+
+    fn icon_svg(name: &'static str, size: f32, color: Hsla) -> AnyElement {
+        svg()
+            .path(SharedString::from(format!("icons/{name}")))
+            .size(px(size))
+            .flex_none()
+            .text_color(color)
+            .into_any_element()
+    }
+
+    /// The feed's favicon, or its initial on a tile while it loads or if the
+    /// site has none.
+    fn favicon(source: &Source, size: f32, theme: &Theme) -> AnyElement {
+        let initial: SharedString =
+            source.name().chars().next().map_or('·', |c| c.to_ascii_uppercase()).to_string().into();
+        let tile_color = theme.sidebar_dim;
+        let tile = move || {
+            div()
+                .size(px(size))
+                .rounded(px(size / 8.0))
+                .bg(tile_color.opacity(0.25))
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(size * 0.6))
+                .font_weight(FontWeight::BOLD)
+                .text_color(tile_color)
+                .child(initial.clone())
+                .into_any_element()
+        };
+        let Some(url) = Self::favicon_url(source) else { return tile() };
+        img(ImageSource::from(url))
+            .size(px(size))
+            .flex_none()
+            .rounded(px(size / 8.0))
+            .with_fallback(tile.clone())
+            .with_loading(tile)
+            .into_any_element()
+    }
+
+    fn render_image(index: usize, alt: &str, url: &str, theme: &Theme) -> AnyElement {
+        let label: SharedString =
+            if alt.is_empty() { "Image".into() } else { alt.to_owned().into() };
+        let link = theme.link;
+        let target = url.to_owned();
+        div()
+            .id(("image", index))
+            .pb_4()
+            .cursor_pointer()
+            .on_click(move |_, _, cx| cx.open_url(&target))
+            .child(
+                img(ImageSource::from(SharedString::from(url.to_owned())))
+                    .max_w_full()
+                    .with_fallback(move || {
+                        div().text_color(link).child(label.clone()).into_any_element()
+                    }),
+            )
+            .into_any_element()
+    }
+
+    fn render_block(index: usize, block: &Block, theme: &Theme) -> AnyElement {
+        let body = div().text_size(px(16.0)).line_height(px(25.0)).text_color(theme.article_body);
+        match block {
+            Block::Heading { level, text } => {
+                let (size, line) = match level {
+                    1 => (22.0, 29.0),
+                    2 => (19.0, 26.0),
+                    3 => (17.0, 24.0),
+                    _ => (16.0, 23.0),
+                };
+                body.pt_3()
+                    .pb_2()
+                    .text_size(px(size))
+                    .line_height(px(line))
+                    .font_weight(FontWeight::BOLD)
+                    .child(RichTextView::element(("block", index), text, theme))
+                    .into_any_element()
+            }
+            Block::Paragraph(text) => body
+                .pb_4()
+                .child(RichTextView::element(("block", index), text, theme))
+                .into_any_element(),
+            Block::Quote { depth, text } => body
+                .pb_4()
+                .ml(Self::indent(*depth - 1))
+                .pl_4()
+                .border_l_4()
+                .border_color(theme.quote_bar)
+                .child(RichTextView::element(("block", index), text, theme))
+                .into_any_element(),
+            Block::ListItem { depth, marker, text } => {
+                let marker = match marker {
+                    ListMarker::Bullet => "•".to_owned(),
+                    ListMarker::Number(number) => format!("{number}."),
+                    ListMarker::Continuation => String::new(),
+                };
+                body.pb_2()
+                    .pl(Self::indent(*depth - 1))
+                    .flex()
+                    .child(div().w(px(26.0)).flex_none().text_color(theme.dateline).child(marker))
+                    .child(div().flex_1().min_w_0().child(RichTextView::element(
+                        ("block", index),
+                        text,
+                        theme,
+                    )))
+                    .into_any_element()
+            }
+            Block::Code(code) => div()
+                .mb_4()
+                .p_4()
+                .rounded(px(Shape::ITEM_RADIUS))
+                .bg(theme.code_bg)
+                .text_color(theme.article_body)
+                .font_family(MONO)
+                .text_size(px(13.0))
+                .line_height(px(20.0))
+                .child(SharedString::from(code.clone()))
+                .into_any_element(),
+            Block::Image { alt, url } => {
+                // Past the inline limit: a link.
+                let label =
+                    if alt.is_empty() { "Image".to_owned() } else { format!("Image: {alt}") };
+                let url = url.clone();
+                div()
+                    .id(("image", index))
+                    .mb_4()
+                    .text_color(theme.link)
+                    .cursor_pointer()
+                    .on_click(move |_, _, cx| cx.open_url(&url))
+                    .child(label)
+                    .into_any_element()
+            }
+            Block::Rule => div().my_6().h(px(1.0)).bg(theme.rule).into_any_element(),
+        }
+    }
+
+    fn plural(count: u32, noun: &str) -> String {
+        if count == 1 { format!("1 {noun}") } else { format!("{count} {noun}s") }
+    }
+
+    fn indent(depth: u8) -> Pixels {
+        px(f32::from(depth) * 20.0)
+    }
+
+    fn instant(timestamp: Timestamp) -> Option<jiff::ZonedDateTime> {
+        let millis = i64::try_from(timestamp.0).ok()?;
+        let instant = jiff::Timestamp::from_millisecond(millis).ok()?;
+        Some(instant.to_zoned_datetime(jiff::tz::TimeZone::system()))
+    }
+
+    /// `NetNewsWire`'s timeline date: the time for today, else the date.
+    fn timeline_date(published: Timestamp, now: Timestamp) -> String {
+        let (Some(published), Some(now)) = (Self::instant(published), Self::instant(now)) else {
+            return String::new();
+        };
+        if published.date() == now.date() {
+            published.strftime("%-I:%M %p").to_string()
+        } else if published.year() == now.year() {
+            published.strftime("%b %-d").to_string()
+        } else {
+            published.strftime("%b %-d, %Y").to_string()
+        }
+    }
+
+    fn full_date(published: Timestamp) -> String {
+        Self::instant(published)
+            .map(|date| date.strftime("%b %-d, %Y at %-I:%M %p").to_string())
+            .unwrap_or_default()
+    }
+
+    /// The site's own `/favicon.ico`. Asking the site, not a favicon service,
+    /// keeps the reading list private.
+    fn favicon_url(source: &Source) -> Option<SharedString> {
+        let site = match &source.kind {
+            SourceKind::HackerNews { .. } => "https://news.ycombinator.com".to_owned(),
+            kind => source.site_url.clone().unwrap_or_else(|| kind.feed_url()),
+        };
+        let (scheme, rest) = site.split_once("://")?;
+        let host = rest.split(['/', '?', '#']).next().filter(|host| !host.is_empty())?;
+        Some(format!("{scheme}://{host}/favicon.ico").into())
+    }
 }

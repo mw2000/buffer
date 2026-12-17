@@ -16,7 +16,7 @@ use opentelemetry::metrics::Histogram;
 
 /// Records frame times; one per window.
 #[derive(Clone, Debug)]
-pub(crate) struct Frames {
+pub struct Frames {
     /// When the process started; taken by the first frame.
     launched: Option<Instant>,
     frame_ms: Histogram<f64>,
@@ -25,7 +25,8 @@ pub(crate) struct Frames {
 
 impl Frames {
     /// Starts timing; `launched` is when `main` began.
-    pub(crate) fn new(launched: Instant) -> Self {
+    #[must_use]
+    pub fn new(launched: Instant) -> Self {
         let meter = global::meter("buffer-app");
         Self {
             launched: Some(launched),
@@ -44,18 +45,18 @@ impl Frames {
 
     /// An invisible element that, painted last, closes the frame that began
     /// at `started`.
-    pub(crate) fn end_of_frame(&mut self, started: Instant) -> impl IntoElement {
+    pub fn end_of_frame(&mut self, started: Instant) -> impl IntoElement {
         let launched = self.launched.take();
         let frame_ms = self.frame_ms.clone();
         let startup_ms = self.startup_ms.clone();
         canvas(
             |_, _, _| {},
             move |_, (), _, _| {
-                let ms = millis(started);
+                let ms = Self::millis(started);
                 frame_ms.record(ms, &[] as &[KeyValue]);
                 tracing::trace!(target: "buffer::frame", ms, "frame");
                 if let Some(launched) = launched {
-                    let ms = millis(launched);
+                    let ms = Self::millis(launched);
                     startup_ms.record(ms, &[]);
                     tracing::debug!(target: "buffer::frame", ms, "first frame");
                 }
@@ -66,6 +67,8 @@ impl Frames {
     }
 }
 
-fn millis(since: Instant) -> f64 {
-    since.elapsed().as_secs_f64() * 1000.0
+impl Frames {
+    fn millis(since: Instant) -> f64 {
+        since.elapsed().as_secs_f64() * 1000.0
+    }
 }

@@ -13,14 +13,15 @@ name = "e2e"
 path = "src/main.rs"
 
 [dependencies]
+buffer-io.workspace = true
+buffer-ui.workspace = true
+buffer-opml.workspace = true
+buffer-model.workspace = true
 buffer-engine.workspace = true
 buffer-ingest.workspace = true
-buffer-io.workspace = true
 buffer-library.workspace = true
-buffer-model.workspace = true
-buffer-opml.workspace = true
 buffer-storage.workspace = true
-buffer-ui.workspace = true
+
 flume.workspace = true
 gpui = { workspace = true, features = ["test-support"] }
 

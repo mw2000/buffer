@@ -14,23 +14,15 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use buffer_engine::{Command, Engine};
-use buffer_io::clock::SystemClock;
-use buffer_io::fetcher::HttpFetcher;
-use buffer_io::storage::Persistence;
+use buffer_io::{HttpFetcher, Persistence, SystemClock};
 use buffer_library::{EntryId, FolderId, Library, Op, OpError, Source, SourceId, View as Filter};
-use buffer_model::article::{Article, Block};
-use buffer_model::limits::{ARTICLE_IMAGES_MAX, ENTRIES_MAX, OPML_BYTES_MAX};
-use buffer_model::time::Clock as _;
+use buffer_model::{ARTICLE_IMAGES_MAX, Article, Block, Clock as _, ENTRIES_MAX, OPML_BYTES_MAX};
 use gpui::{
     App, Context, FocusHandle, KeyBinding, KeyDownEvent, ListAlignment, ListState,
     PathPromptOptions, Subscription, Task, UniformListScrollHandle, Window, actions, px,
 };
 
-use crate::Services;
-use crate::frames::Frames;
-use crate::menus::Menu;
-use crate::sheets::{AddFeed, Deletion, Sheet};
-use crate::theme::Theme;
+use crate::{AddFeed, Deletion, Frames, Menu, Services, Sheet, Theme};
 
 actions!(
     buffer,
@@ -86,68 +78,12 @@ const PAGE_FRACTION: f32 = 0.85;
 const STATUS_DURATION: Duration = Duration::from_secs(4);
 const STATUS_ERROR_DURATION: Duration = Duration::from_secs(10);
 
-/// The keymap: `NetNewsWire`'s single-key shortcuts, plus vim-style extras
-/// where they do not clash. Reader keys only apply when no text field is open.
-pub fn bind_keys(cx: &mut App) {
-    let reader = Some(READER_CONTEXT);
-    cx.bind_keys([
-        // Moving through the timeline and the sidebar.
-        KeyBinding::new("down", NextEntry, reader),
-        KeyBinding::new("j", NextEntry, reader),
-        KeyBinding::new("up", PrevEntry, reader),
-        KeyBinding::new("z", NextSource, reader),
-        KeyBinding::new("]", NextSource, reader),
-        KeyBinding::new("shift-j", NextSource, reader),
-        KeyBinding::new("a", PrevSource, reader),
-        KeyBinding::new("[", PrevSource, reader),
-        KeyBinding::new("shift-k", PrevSource, reader),
-        // Reading.
-        KeyBinding::new("space", ScrollOrNextUnread, reader),
-        KeyBinding::new("shift-space", PageUp, reader),
-        KeyBinding::new("ctrl-e", ScrollDown, reader),
-        KeyBinding::new("ctrl-y", ScrollUp, reader),
-        KeyBinding::new("n", NextUnread, reader),
-        KeyBinding::new("+", NextUnread, reader),
-        KeyBinding::new("shift-=", NextUnread, reader),
-        KeyBinding::new("-", PrevUnread, reader),
-        KeyBinding::new("b", OpenInBrowser, reader),
-        KeyBinding::new("enter", OpenInBrowser, reader),
-        KeyBinding::new("c", OpenComments, reader),
-        // Marking.
-        KeyBinding::new("r", ToggleRead, reader),
-        KeyBinding::new("u", ToggleRead, reader),
-        KeyBinding::new("s", ToggleStar, reader),
-        KeyBinding::new("k", MarkAllRead, reader),
-        KeyBinding::new("o", MarkOlderRead, reader),
-        KeyBinding::new("m", MarkUnreadAndNext, reader),
-        KeyBinding::new("l", MarkAllReadAndNext, reader),
-        // Folders.
-        KeyBinding::new(",", CollapseFolder, reader),
-        KeyBinding::new(".", ExpandFolder, reader),
-        KeyBinding::new(";", CollapseAll, reader),
-        KeyBinding::new("'", ExpandAll, reader),
-        // Subscriptions.
-        KeyBinding::new("shift-r", RefreshAll, reader),
-        KeyBinding::new("secondary-r", RefreshAll, reader),
-        KeyBinding::new("secondary-n", NewFeed, reader),
-        KeyBinding::new("secondary-shift-n", NewFolder, reader),
-        KeyBinding::new("delete", DeleteSelected, reader),
-        KeyBinding::new("backspace", DeleteSelected, reader),
-        // Smart feeds.
-        KeyBinding::new("1", ShowToday, reader),
-        KeyBinding::new("2", ShowUnread, reader),
-        KeyBinding::new("3", ShowStarred, reader),
-        KeyBinding::new("ctrl-q", Quit, None),
-        KeyBinding::new("cmd-q", Quit, None),
-    ]);
-}
-
 /// Space below an article's last block, so its end can be read mid-screen.
-pub(crate) const ARTICLE_TAIL: f32 = 160.0;
+pub const ARTICLE_TAIL: f32 = 160.0;
 
 /// One row of the sidebar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum SidebarRow {
+pub enum SidebarRow {
     /// A section heading: "Smart Feeds" or "Feeds".
     Heading(&'static str),
     /// A selectable timeline: a smart feed, a folder, or one feed.
@@ -156,64 +92,84 @@ pub(crate) enum SidebarRow {
 
 /// Unread counts of the smart feeds that need a scan to count.
 #[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct SmartCounts {
-    pub(crate) today: u32,
-    pub(crate) starred: u32,
+pub struct SmartCounts {
+    /// Unread entries in Today.
+    pub today: u32,
+    /// Unread entries among the starred ones.
+    pub starred: u32,
 }
 
 /// A transient message at the bottom of the window.
 #[derive(Clone, Debug)]
-pub(crate) struct Status {
-    pub(crate) message: String,
-    pub(crate) is_error: bool,
+pub struct Status {
+    /// What to say.
+    pub message: String,
+    /// Whether it reports a failure, which stays up longer.
+    pub is_error: bool,
 }
 
 /// A feed being dragged in the sidebar, onto a folder or the top level.
 #[derive(Clone, Debug)]
-pub(crate) struct DraggedFeed {
-    pub(crate) id: SourceId,
-    pub(crate) name: String,
-    pub(crate) theme: Theme,
+pub struct DraggedFeed {
+    /// The feed being dragged.
+    pub id: SourceId,
+    /// Its name, shown under the pointer.
+    pub name: String,
+    /// The theme to draw it in.
+    pub theme: Theme,
 }
 
 /// Everything the reader window owns.
 pub struct Reader {
-    pub(crate) focus: FocusHandle,
-    pub(crate) theme: Theme,
-    pub(crate) clock: SystemClock,
-    pub(crate) engine: Engine,
+    /// Keyboard focus for the window's shortcuts.
+    pub focus: FocusHandle,
+    /// The palette for the system appearance and backdrop.
+    pub theme: Theme,
+    /// The wall clock the engine and dates read.
+    pub clock: SystemClock,
+    /// The live library and its fetch loop.
+    pub engine: Engine,
     fetcher: HttpFetcher,
     persistence: Persistence,
 
-    pub(crate) sidebar: Vec<SidebarRow>,
+    /// The sidebar's rows, top to bottom.
+    pub sidebar: Vec<SidebarRow>,
     /// Folders the user collapsed.
-    pub(crate) collapsed: BTreeSet<FolderId>,
+    pub collapsed: BTreeSet<FolderId>,
     /// Every listed feed in sidebar order, collapsed or not; "next unread"
     /// walks it.
     source_order: Vec<SourceId>,
-    pub(crate) counts: SmartCounts,
-    pub(crate) filter: Filter,
+    /// Unread counts of Today and Starred.
+    pub counts: SmartCounts,
+    /// The timeline shown: a smart feed, a folder, or a feed.
+    pub filter: Filter,
     /// The timeline, newest first.
-    pub(crate) entries: Vec<EntryId>,
-    pub(crate) selected: Option<EntryId>,
-    pub(crate) entry_scroll: UniformListScrollHandle,
+    pub entries: Vec<EntryId>,
+    /// The selected entry, shown in the article pane.
+    pub selected: Option<EntryId>,
+    /// Scroll position of the timeline.
+    pub entry_scroll: UniformListScrollHandle,
     /// The article pane: item 0 is the header, then one item per block.
-    pub(crate) article: ListState,
+    pub article: ListState,
     /// The article the pane was laid out for.
     article_shown: Option<Arc<Article>>,
     /// Blocks of the shown article whose images render inline; at most
     /// [`ARTICLE_IMAGES_MAX`]. Later images render as links.
-    pub(crate) inline_images: BTreeSet<usize>,
+    pub inline_images: BTreeSet<usize>,
 
-    pub(crate) sheet: Option<Sheet>,
-    pub(crate) menu: Option<Menu>,
-    pub(crate) status: Option<Status>,
+    /// The open sheet, which takes the keyboard.
+    pub sheet: Option<Sheet>,
+    /// The open context menu.
+    pub menu: Option<Menu>,
+    /// The message shown at the bottom, if any.
+    pub status: Option<Status>,
     /// Clears `status`; replacing it cancels the previous timer.
     status_timer: Task<()>,
 
     /// The engine's wake-up loop; dropping it stops the loop.
     pump_task: Task<()>,
-    pub(crate) frames: Frames,
+    /// Frame timing.
+    pub frames: Frames,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -301,11 +257,7 @@ impl Reader {
     /// # Errors
     ///
     /// Returns why the library rejected the command; nothing changed.
-    pub(crate) fn try_run(
-        &mut self,
-        command: Command,
-        cx: &mut Context<'_, Self>,
-    ) -> Result<(), OpError> {
+    pub fn try_run(&mut self, command: Command, cx: &mut Context<'_, Self>) -> Result<(), OpError> {
         let now = self.clock.now();
         let result = self.engine.command(command, now).map(|ops| self.after_ops(&ops));
         self.pump(cx);
@@ -314,7 +266,7 @@ impl Reader {
 
     /// Runs a user command, showing why if it was rejected. Returns whether
     /// it changed anything.
-    pub(crate) fn run(&mut self, command: Command, cx: &mut Context<'_, Self>) -> bool {
+    pub fn run(&mut self, command: Command, cx: &mut Context<'_, Self>) -> bool {
         match self.try_run(command, cx) {
             Ok(()) => true,
             Err(OpError::NoChange) => false,
@@ -326,7 +278,7 @@ impl Reader {
     }
 
     /// Runs a command without pumping; for use from inside a pump.
-    pub(crate) fn run_quietly(&mut self, command: Command) {
+    pub fn run_quietly(&mut self, command: Command) {
         if let Ok(ops) = self.engine.command(command, self.clock.now()) {
             self.after_ops(&ops);
         }
@@ -368,7 +320,7 @@ impl Reader {
 
     /// Sidebar rows: the smart feeds, then top-level feeds, then each folder
     /// and, unless it is collapsed, its feeds; each sorted by name.
-    pub(crate) fn rebuild_sidebar(&mut self) {
+    pub fn rebuild_sidebar(&mut self) {
         let library = self.engine.library();
         let hidden = self.finding();
         let mut rows = vec![
@@ -463,7 +415,8 @@ impl Reader {
         self.article.reset(items);
     }
 
-    pub(crate) fn set_filter(&mut self, filter: Filter) {
+    /// Shows a timeline and selects nothing in it.
+    pub fn set_filter(&mut self, filter: Filter) {
         if self.filter == filter {
             return;
         }
@@ -478,13 +431,14 @@ impl Reader {
         self.reveal_row(0);
     }
 
-    pub(crate) fn select_filter(&mut self, filter: Filter, cx: &mut Context<'_, Self>) {
+    /// Shows a timeline, scrolled to the top, and redraws.
+    pub fn select_filter(&mut self, filter: Filter, cx: &mut Context<'_, Self>) {
         self.set_filter(filter);
         cx.notify();
     }
 
     /// Shows an entry and marks it read.
-    pub(crate) fn select_entry(&mut self, id: EntryId, cx: &mut Context<'_, Self>) {
+    pub fn select_entry(&mut self, id: EntryId, cx: &mut Context<'_, Self>) {
         self.selected = Some(id);
         if let Some(index) = self.entries.iter().position(|listed| *listed == id) {
             self.reveal_row(index);
@@ -534,7 +488,8 @@ impl Reader {
         }
     }
 
-    pub(crate) fn is_unread(&self, id: EntryId) -> bool {
+    /// Whether an entry exists and is unread.
+    pub fn is_unread(&self, id: EntryId) -> bool {
         self.engine.library().entry(id).is_some_and(|entry| !entry.read)
     }
 
@@ -557,7 +512,7 @@ impl Reader {
 
     /// `NetNewsWire`'s next unread: the next unread entry in this timeline,
     /// else the first unread entry of the next feed that has one.
-    pub(crate) fn next_unread(&mut self, cx: &mut Context<'_, Self>) {
+    pub fn next_unread(&mut self, cx: &mut Context<'_, Self>) {
         if let Some(id) = self.unread_after_selection() {
             self.select_entry(id, cx);
         } else if !self.next_unread_source(cx) {
@@ -592,7 +547,7 @@ impl Reader {
     }
 
     /// Selects a feed in the sidebar, expanding its folder if needed.
-    pub(crate) fn reveal_source(&mut self, id: SourceId, cx: &mut Context<'_, Self>) {
+    pub fn reveal_source(&mut self, id: SourceId, cx: &mut Context<'_, Self>) {
         let folder = self.engine.library().source(id).and_then(|source| source.folder);
         if let Some(folder) = folder
             && self.collapsed.remove(&folder)
@@ -631,12 +586,7 @@ impl Reader {
     }
 
     /// Shows a message at the bottom of the window for a few seconds.
-    pub(crate) fn show(
-        &mut self,
-        message: impl Into<String>,
-        is_error: bool,
-        cx: &mut Context<'_, Self>,
-    ) {
+    pub fn show(&mut self, message: impl Into<String>, is_error: bool, cx: &mut Context<'_, Self>) {
         self.status = Some(Status { message: message.into(), is_error });
         let duration = if is_error { STATUS_ERROR_DURATION } else { STATUS_DURATION };
         self.status_timer = cx.spawn(async move |this, cx| {
@@ -657,7 +607,8 @@ impl Reader {
         }
     }
 
-    pub(crate) fn open_selected(&mut self, comments: bool, cx: &mut Context<'_, Self>) {
+    /// Opens the selected entry, or its discussion, in the browser.
+    pub fn open_selected(&mut self, comments: bool, cx: &mut Context<'_, Self>) {
         if self.selected.is_none() {
             return;
         }
@@ -668,13 +619,15 @@ impl Reader {
         cx.notify();
     }
 
-    pub(crate) fn toggle_read_selected(&mut self, cx: &mut Context<'_, Self>) {
+    /// Toggles the selected entry's read state.
+    pub fn toggle_read_selected(&mut self, cx: &mut Context<'_, Self>) {
         let Some(id) = self.selected else { return };
         let Some(read) = self.engine.library().entry(id).map(|entry| entry.read) else { return };
         self.run(Command::SetRead(id, !read), cx);
     }
 
-    pub(crate) fn toggle_star_selected(&mut self, cx: &mut Context<'_, Self>) {
+    /// Toggles the selected entry's star.
+    pub fn toggle_star_selected(&mut self, cx: &mut Context<'_, Self>) {
         let Some(id) = self.selected else { return };
         let Some(starred) = self.engine.library().entry(id).map(|entry| entry.starred) else {
             return;
@@ -683,7 +636,7 @@ impl Reader {
     }
 
     /// Marks the whole timeline read.
-    pub(crate) fn mark_all_read(&mut self, cx: &mut Context<'_, Self>) {
+    pub fn mark_all_read(&mut self, cx: &mut Context<'_, Self>) {
         self.run(Command::MarkRead(self.entries.clone()), cx);
         cx.notify();
     }
@@ -713,7 +666,7 @@ impl Reader {
 
     /// The folder of the selected sidebar row: the folder itself, or the
     /// folder a selected feed is in.
-    pub(crate) fn selected_folder(&self) -> Option<FolderId> {
+    pub fn selected_folder(&self) -> Option<FolderId> {
         match self.filter {
             Filter::Folder(id) => Some(id),
             Filter::Source(id) => self.engine.library().source(id).and_then(|source| source.folder),
@@ -721,12 +674,8 @@ impl Reader {
         }
     }
 
-    pub(crate) fn set_collapsed(
-        &mut self,
-        folder: FolderId,
-        collapse: bool,
-        cx: &mut Context<'_, Self>,
-    ) {
+    /// Collapses or expands one folder in the sidebar.
+    pub fn set_collapsed(&mut self, folder: FolderId, collapse: bool, cx: &mut Context<'_, Self>) {
         if collapse {
             // A collapsing folder takes the selection of its hidden feeds.
             if matches!(self.filter, Filter::Source(_)) && self.selected_folder() == Some(folder) {
@@ -740,7 +689,8 @@ impl Reader {
         cx.notify();
     }
 
-    pub(crate) fn toggle_folder(&mut self, folder: FolderId, cx: &mut Context<'_, Self>) {
+    /// Collapses an expanded folder, or expands a collapsed one.
+    pub fn toggle_folder(&mut self, folder: FolderId, cx: &mut Context<'_, Self>) {
         let collapse = !self.collapsed.contains(&folder);
         self.set_collapsed(folder, collapse, cx);
     }
@@ -753,7 +703,7 @@ impl Reader {
     }
 
     /// Moves a feed into a folder, or to the top level, as dropped.
-    pub(crate) fn move_feed(
+    pub fn move_feed(
         &mut self,
         id: SourceId,
         folder: Option<FolderId>,
@@ -768,7 +718,8 @@ impl Reader {
         cx.notify();
     }
 
-    pub(crate) fn refresh_all(&mut self, cx: &mut Context<'_, Self>) {
+    /// Fetches every feed now.
+    pub fn refresh_all(&mut self, cx: &mut Context<'_, Self>) {
         if self.engine.library().source_count() == 0 {
             return;
         }
@@ -788,7 +739,7 @@ impl Reader {
 
     /// Import Subscriptions: picks an OPML file, then reads and parses it
     /// off the UI thread.
-    pub(crate) fn import_opml(cx: &mut Context<'_, Self>) {
+    pub fn import_opml(cx: &mut Context<'_, Self>) {
         let picked = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -806,7 +757,7 @@ impl Reader {
                 Ok(Ok(None)) | Err(_) => None, // Cancelled.
             };
             let Some(path) = path else { return };
-            let read = cx.background_executor().spawn(async move { read_opml(&path) }).await;
+            let read = cx.background_executor().spawn(async move { Self::read_opml(&path) }).await;
             this.update(cx, |reader, cx| reader.finish_import(read, cx)).ok();
         })
         .detach();
@@ -837,13 +788,13 @@ impl Reader {
     }
 
     /// Export Subscriptions: writes OPML to a file the user picks.
-    pub(crate) fn export_opml(&mut self, cx: &mut Context<'_, Self>) {
+    pub fn export_opml(&mut self, cx: &mut Context<'_, Self>) {
         let library = self.engine.library();
         let count = library.source_count();
         if count == 0 {
             return self.show("There are no subscriptions to export.", true, cx);
         }
-        let document = buffer_opml::export(library);
+        let document = buffer_opml::Opml::export(library);
         let dir =
             dirs::document_dir().or_else(dirs::home_dir).unwrap_or_else(|| PathBuf::from("."));
         let picked = cx.prompt_for_new_path(&dir, Some("Subscriptions.opml"));
@@ -889,7 +840,7 @@ impl Reader {
     }
 
     /// Registers every action handler on the root element.
-    pub(crate) fn bind_actions(root: gpui::Div, cx: &mut Context<'_, Self>) -> gpui::Div {
+    pub fn bind_actions(root: gpui::Div, cx: &mut Context<'_, Self>) -> gpui::Div {
         use gpui::InteractiveElement as _;
         root.on_key_down(cx.listener(Self::on_key_down))
             .on_action(cx.listener(|this, _: &NextEntry, _, cx| this.move_entry(1, cx)))
@@ -940,7 +891,7 @@ impl Reader {
             .on_action(cx.listener(|this, _: &RefreshAll, _, cx| this.refresh_all(cx)))
             .on_action(cx.listener(|this, _: &NewFeed, _, cx| this.open_add_feed(cx)))
             .on_action(cx.listener(|this, _: &NewFolder, _, cx| {
-                this.open_name_sheet(crate::sheets::NameTarget::NewFolder, cx);
+                this.open_name_sheet(crate::NameTarget::NewFolder, cx);
             }))
             .on_action(cx.listener(|this, _: &DeleteSelected, _, cx| this.delete_selected(cx)))
             .on_action(
@@ -955,20 +906,78 @@ impl Reader {
     }
 
     /// The key context for the root element.
-    pub(crate) fn key_context(&self) -> &'static str {
+    pub fn key_context(&self) -> &'static str {
         if self.sheet.is_some() || self.menu.is_some() { MODAL_CONTEXT } else { READER_CONTEXT }
     }
 }
 
-/// Reads at most [`OPML_BYTES_MAX`] (plus one, to detect larger files) and
-/// parses it.
-fn read_opml(path: &Path) -> Result<buffer_opml::OpmlImport, String> {
-    let file = std::fs::File::open(path)
-        .map_err(|error| format!("Couldn’t open {}: {error}", path.display()))?;
-    let limit = u64::try_from(OPML_BYTES_MAX).unwrap_or(u64::MAX).saturating_add(1);
-    let mut bytes = Vec::new();
-    file.take(limit)
-        .read_to_end(&mut bytes)
-        .map_err(|error| format!("Couldn’t read {}: {error}", path.display()))?;
-    buffer_opml::parse(&bytes).map_err(|error| error.to_string())
+impl Reader {
+    /// The keymap: `NetNewsWire`'s single-key shortcuts, plus vim-style extras
+    /// where they do not clash. Reader keys only apply when no text field is open.
+    pub fn bind_keys(cx: &mut App) {
+        let reader = Some(READER_CONTEXT);
+        cx.bind_keys([
+            // Moving through the timeline and the sidebar.
+            KeyBinding::new("down", NextEntry, reader),
+            KeyBinding::new("j", NextEntry, reader),
+            KeyBinding::new("up", PrevEntry, reader),
+            KeyBinding::new("z", NextSource, reader),
+            KeyBinding::new("]", NextSource, reader),
+            KeyBinding::new("shift-j", NextSource, reader),
+            KeyBinding::new("a", PrevSource, reader),
+            KeyBinding::new("[", PrevSource, reader),
+            KeyBinding::new("shift-k", PrevSource, reader),
+            // Reading.
+            KeyBinding::new("space", ScrollOrNextUnread, reader),
+            KeyBinding::new("shift-space", PageUp, reader),
+            KeyBinding::new("ctrl-e", ScrollDown, reader),
+            KeyBinding::new("ctrl-y", ScrollUp, reader),
+            KeyBinding::new("n", NextUnread, reader),
+            KeyBinding::new("+", NextUnread, reader),
+            KeyBinding::new("shift-=", NextUnread, reader),
+            KeyBinding::new("-", PrevUnread, reader),
+            KeyBinding::new("b", OpenInBrowser, reader),
+            KeyBinding::new("enter", OpenInBrowser, reader),
+            KeyBinding::new("c", OpenComments, reader),
+            // Marking.
+            KeyBinding::new("r", ToggleRead, reader),
+            KeyBinding::new("u", ToggleRead, reader),
+            KeyBinding::new("s", ToggleStar, reader),
+            KeyBinding::new("k", MarkAllRead, reader),
+            KeyBinding::new("o", MarkOlderRead, reader),
+            KeyBinding::new("m", MarkUnreadAndNext, reader),
+            KeyBinding::new("l", MarkAllReadAndNext, reader),
+            // Folders.
+            KeyBinding::new(",", CollapseFolder, reader),
+            KeyBinding::new(".", ExpandFolder, reader),
+            KeyBinding::new(";", CollapseAll, reader),
+            KeyBinding::new("'", ExpandAll, reader),
+            // Subscriptions.
+            KeyBinding::new("shift-r", RefreshAll, reader),
+            KeyBinding::new("secondary-r", RefreshAll, reader),
+            KeyBinding::new("secondary-n", NewFeed, reader),
+            KeyBinding::new("secondary-shift-n", NewFolder, reader),
+            KeyBinding::new("delete", DeleteSelected, reader),
+            KeyBinding::new("backspace", DeleteSelected, reader),
+            // Smart feeds.
+            KeyBinding::new("1", ShowToday, reader),
+            KeyBinding::new("2", ShowUnread, reader),
+            KeyBinding::new("3", ShowStarred, reader),
+            KeyBinding::new("ctrl-q", Quit, None),
+            KeyBinding::new("cmd-q", Quit, None),
+        ]);
+    }
+
+    /// Reads at most [`OPML_BYTES_MAX`] (plus one, to detect larger files) and
+    /// parses it.
+    fn read_opml(path: &Path) -> Result<buffer_opml::OpmlImport, String> {
+        let file = std::fs::File::open(path)
+            .map_err(|error| format!("Couldn’t open {}: {error}", path.display()))?;
+        let limit = u64::try_from(OPML_BYTES_MAX).unwrap_or(u64::MAX).saturating_add(1);
+        let mut bytes = Vec::new();
+        file.take(limit)
+            .read_to_end(&mut bytes)
+            .map_err(|error| format!("Couldn’t read {}: {error}", path.display()))?;
+        buffer_opml::Opml::parse(&bytes).map_err(|error| error.to_string())
+    }
 }

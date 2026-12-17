@@ -8,20 +8,20 @@ repository.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-buffer-engine.workspace = true
-buffer-ingest.workspace = true
-buffer-io.workspace = true
-buffer-library.workspace = true
-buffer-model.workspace = true
-buffer-opml.workspace = true
-buffer-storage.workspace = true
 dirs.workspace = true
-flume.workspace = true
-futures.workspace = true
 gpui.workspace = true
 jiff.workspace = true
-opentelemetry.workspace = true
+flume.workspace = true
+futures.workspace = true
 tracing.workspace = true
+buffer-io.workspace = true
+buffer-opml.workspace = true
+buffer-model.workspace = true
+buffer-engine.workspace = true
+buffer-ingest.workspace = true
+buffer-library.workspace = true
+buffer-storage.workspace = true
+opentelemetry = { workspace = true, features = ["trace", "metrics"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # Already in the tree through gpui; used to ask the compositor whether it blurs.

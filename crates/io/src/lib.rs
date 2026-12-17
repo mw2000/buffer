@@ -1,8 +1,16 @@
-//! The real adapters behind the core's ports: the wall clock, HTTP fetch and
-//! image workers, files with `fsync`, the persistence thread, and telemetry.
+#![doc = include_str!("../README.md")]
 
-pub mod clock;
-pub mod fetcher;
-pub mod images;
-pub mod storage;
-pub mod telemetry;
+mod clock;
+pub use clock::SystemClock;
+
+mod fetcher;
+pub use fetcher::{HttpFetcher, Worker};
+
+mod images;
+pub use images::{Download, ImageClient};
+
+mod storage;
+pub use storage::{FsDisk, Persistence};
+
+mod telemetry;
+pub use telemetry::Telemetry;

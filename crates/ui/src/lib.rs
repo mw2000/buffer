@@ -1,70 +1,45 @@
-//! The GPUI reader window: its views, keys, menus, sheets, and theme, on
-//! [`Services`] started over the real adapters. `main` opens it in a window;
-//! the e2e suite drives the same window headless.
+#![doc = include_str!("../README.md")]
 
 mod assets;
+pub use assets::Assets;
+
 mod backdrop;
+pub use backdrop::Backdrop;
+
 mod frames;
+pub use frames::Frames;
+
 mod glass;
+pub use glass::{Elevation, Glass};
+
+mod launcher;
+pub use launcher::Launcher;
+
 mod menus;
+pub use menus::{Menu, MenuAction, MenuItem, MenuTarget};
+
 mod overlays;
+pub use overlays::Controls;
+
 mod reader;
+pub use reader::{ARTICLE_TAIL, DraggedFeed, Quit, Reader, SidebarRow, SmartCounts, Status};
+
 mod rich_text;
+pub use rich_text::RichTextView;
+
+mod services;
+pub use services::Services;
+
 mod sheets;
+pub use sheets::{AddFeed, AddFeedField, Deletion, NameSheet, NameTarget, Sheet};
+
 mod theme;
+pub use theme::{MONO, SANS, Shape, Theme};
+
 mod view;
+pub use view::{Clamp, Listener, Trailing};
 
-use std::path::PathBuf;
-use std::time::Instant;
-
-use buffer_engine::Engine;
-use buffer_io::clock::{self, SystemClock};
-use buffer_io::fetcher::HttpFetcher;
-use buffer_io::storage::{FsDisk, Persistence};
-use buffer_model::time::Clock as _;
-use buffer_storage::journal::Journal;
-use gpui::WindowBackgroundAppearance;
-
-pub use crate::assets::Assets;
-use crate::backdrop::Backdrop;
-use crate::frames::Frames;
-pub use crate::reader::{Quit, Reader, bind_keys};
-
-/// The reader's engine and the threads behind it, started on a data
-/// directory before any window exists.
-pub struct Services {
-    engine: Engine,
-    fetcher: HttpFetcher,
-    persistence: Persistence,
-    /// Fires whenever a fetch completes.
-    wake: flume::Receiver<()>,
-    frames: Frames,
-    backdrop: Backdrop,
-}
-
-impl Services {
-    /// Recovers the library in `dir` and starts the fetch and persistence
-    /// threads. `launched` is when the process started, for the startup time.
-    ///
-    /// # Errors
-    ///
-    /// Fails if the library cannot be read or a thread cannot start.
-    pub fn start(dir: PathBuf, launched: Instant) -> Result<Self, String> {
-        let shown = dir.display().to_string();
-        let disk = FsDisk::open(dir).map_err(|error| format!("{shown}: {error}"))?;
-        let (journal, _recovery) = Journal::open(disk).map_err(|error| error.to_string())?;
-        let clock = SystemClock::default();
-        let engine = Engine::new(journal.replica().clone(), clock::seed(), clock.now());
-        let persistence = Persistence::start(journal).map_err(|error| error.to_string())?;
-        let (wake_sender, wake) = flume::bounded::<()>(1);
-        let fetcher = HttpFetcher::start(&wake_sender).map_err(|error| error.to_string())?;
-        let frames = Frames::new(launched);
-        Ok(Self { engine, fetcher, persistence, wake, frames, backdrop: Backdrop::detect() })
-    }
-
-    /// The window background the desktop supports: blurred or opaque.
-    #[must_use]
-    pub fn window_background(&self) -> WindowBackgroundAppearance {
-        self.backdrop.window_background()
-    }
-}
+#[cfg(target_os = "linux")]
+mod wayland;
+#[cfg(target_os = "linux")]
+pub use wayland::WaylandBlur;

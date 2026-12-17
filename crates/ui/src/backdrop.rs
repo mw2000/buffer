@@ -10,9 +10,12 @@
 
 use gpui::WindowBackgroundAppearance;
 
+#[cfg(target_os = "linux")]
+use crate::WaylandBlur;
+
 /// The window's backdrop, detected once at launch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Backdrop {
+pub enum Backdrop {
     /// The compositor blurs the desktop behind translucent surfaces.
     Blurred,
     /// Nothing blurs; every surface is opaque.
@@ -21,17 +24,23 @@ pub(crate) enum Backdrop {
 
 impl Backdrop {
     /// Detects the backdrop of the desktop the app runs on.
-    pub(crate) fn detect() -> Self {
+    #[must_use]
+    pub fn detect() -> Self {
         match std::env::var("BUFFER_BLUR").as_deref() {
             Ok("on" | "1") => return Self::Blurred,
             Ok("off" | "0") => return Self::Opaque,
             _ => {}
         }
-        if cfg!(target_os = "macos") || compositor_blurs() { Self::Blurred } else { Self::Opaque }
+        if cfg!(target_os = "macos") || Self::compositor_blurs() {
+            Self::Blurred
+        } else {
+            Self::Opaque
+        }
     }
 
     /// The window background to request from the platform.
-    pub(crate) fn window_background(self) -> WindowBackgroundAppearance {
+    #[must_use]
+    pub fn window_background(self) -> WindowBackgroundAppearance {
         match self {
             Self::Blurred => WindowBackgroundAppearance::Blurred,
             Self::Opaque => WindowBackgroundAppearance::Opaque,
@@ -39,50 +48,14 @@ impl Backdrop {
     }
 }
 
-#[cfg(target_os = "linux")]
-fn compositor_blurs() -> bool {
-    std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some() || wayland::has_blur_manager()
-}
-
-#[cfg(not(target_os = "linux"))]
-fn compositor_blurs() -> bool {
-    false
-}
-
-#[cfg(target_os = "linux")]
-mod wayland {
-    //! One registry round trip on a short-lived connection of our own; GPUI
-    //! opens its connection afterwards.
-
-    use wayland_client::globals::{GlobalListContents, registry_queue_init};
-    use wayland_client::protocol::wl_registry::{self, WlRegistry};
-    use wayland_client::{Connection, Dispatch, QueueHandle};
-
-    /// The protocol `KWin` implements for blur behind a surface; GPUI uses it
-    /// for `WindowBackgroundAppearance::Blurred`.
-    const BLUR_MANAGER: &str = "org_kde_kwin_blur_manager";
-
-    struct Registry;
-
-    impl Dispatch<WlRegistry, GlobalListContents> for Registry {
-        fn event(
-            _: &mut Self,
-            _: &WlRegistry,
-            _: wl_registry::Event,
-            _: &GlobalListContents,
-            _: &Connection,
-            _: &QueueHandle<Self>,
-        ) {
-        }
+impl Backdrop {
+    #[cfg(target_os = "linux")]
+    fn compositor_blurs() -> bool {
+        std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some() || WaylandBlur::available()
     }
 
-    /// Whether the session's Wayland compositor offers blur. False under X11
-    /// or when the compositor cannot be reached.
-    pub(super) fn has_blur_manager() -> bool {
-        let Ok(connection) = Connection::connect_to_env() else { return false };
-        let Ok((globals, _queue)) = registry_queue_init::<Registry>(&connection) else {
-            return false;
-        };
-        globals.contents().with_list(|list| list.iter().any(|g| g.interface == BLUR_MANAGER))
+    #[cfg(not(target_os = "linux"))]
+    fn compositor_blurs() -> bool {
+        false
     }
 }

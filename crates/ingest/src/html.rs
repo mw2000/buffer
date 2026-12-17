@@ -5,50 +5,17 @@
 //! nested deeper than [`HTML_DEPTH_MAX`] still contribute text, but no
 //! structure, so hostile nesting costs nothing but bytes.
 
-use buffer_model::article::{Article, Block, ListMarker, RichText, Span, SpanStyle};
-use buffer_model::limits::{
-    ARTICLE_BLOCKS_MAX, ARTICLE_TEXT_BYTES_MAX, BLOCK_SPANS_MAX, HTML_DEPTH_MAX, INDENT_DEPTH_MAX,
-    URL_BYTES_MAX,
+use buffer_model::{
+    ARTICLE_BLOCKS_MAX, ARTICLE_TEXT_BYTES_MAX, Article, BLOCK_SPANS_MAX, Block, Bounded,
+    HTML_DEPTH_MAX, INDENT_DEPTH_MAX, ListMarker, RichText, Span, SpanStyle, URL_BYTES_MAX,
 };
-use buffer_model::text::clean_line;
 use scraper::Html;
 use scraper::node::{Element, Node};
 use url::Url;
 
-/// Converts an HTML fragment into an article. Relative links resolve against
-/// `base`. Never fails: unknown markup degrades to text.
-#[must_use]
-pub fn to_article(html: &str, base: Option<&Url>) -> Article {
-    let document = Html::parse_fragment(html);
-    let mut converter = Converter::new(base);
-    for edge in document.tree.root().traverse() {
-        if converter.full {
-            break;
-        }
-        match edge {
-            ego_tree::iter::Edge::Open(node) => converter.open(node.value()),
-            ego_tree::iter::Edge::Close(node) => converter.close(node.value()),
-        }
-    }
-    let article = converter.finish();
-    article.assert_valid();
-    article
-}
-
-/// Converts an HTML fragment into a single line of plain text.
-#[must_use]
-pub fn to_plain_line(html: &str, max_bytes: usize) -> String {
-    if !html.contains('<') && !html.contains('&') {
-        return clean_line(html, max_bytes);
-    }
-    let fragment = Html::parse_fragment(html);
-    let text: String = fragment.root_element().text().collect();
-    clean_line(&text, max_bytes)
-}
-
 /// What an open element contributed, undone when it closes.
 #[derive(Clone, Copy, Debug)]
-enum Frame {
+pub enum Frame {
     /// Contributed nothing structural.
     Plain,
     /// Started a block; flush when it closes.
@@ -67,17 +34,23 @@ enum Frame {
     Inline,
 }
 
-struct OpenSpan {
+/// A styled span still open: its style and where its text starts.
+#[derive(Debug)]
+pub struct OpenSpan {
     style: SpanStyle,
     start: usize,
 }
 
-struct ListState {
+/// One open list: whether it is numbered, and its next number.
+#[derive(Debug)]
+pub struct ListState {
     ordered: bool,
     next_number: u32,
 }
 
-struct Converter<'a> {
+/// Converts HTML into an [`Article`] in one iterative walk of the DOM.
+#[derive(Debug)]
+pub struct HtmlConverter<'a> {
     base: Option<&'a Url>,
     blocks: Vec<Block>,
     text_bytes: usize,
@@ -104,7 +77,91 @@ struct Converter<'a> {
     pre_depth: u8,
 }
 
-impl<'a> Converter<'a> {
+impl<'a> HtmlConverter<'a> {
+    /// Converts an HTML fragment into an article. Relative links resolve against
+    /// `base`. Never fails: unknown markup degrades to text.
+    #[must_use]
+    pub fn to_article(html: &str, base: Option<&'a Url>) -> Article {
+        let document = Html::parse_fragment(html);
+        let mut converter = Self::new(base);
+        for edge in document.tree.root().traverse() {
+            if converter.full {
+                break;
+            }
+            match edge {
+                ego_tree::iter::Edge::Open(node) => converter.open(node.value()),
+                ego_tree::iter::Edge::Close(node) => converter.close(node.value()),
+            }
+        }
+        let article = converter.finish();
+        article.assert_valid();
+        article
+    }
+
+    /// Converts an HTML fragment into a single line of plain text.
+    #[must_use]
+    pub fn to_plain_line(html: &str, max_bytes: usize) -> String {
+        if !html.contains('<') && !html.contains('&') {
+            return Bounded::clean_line(html, max_bytes);
+        }
+        let fragment = Html::parse_fragment(html);
+        let text: String = fragment.root_element().text().collect();
+        Bounded::clean_line(&text, max_bytes)
+    }
+
+    fn is_skipped(name: &str) -> bool {
+        matches!(
+            name,
+            "script"
+                | "style"
+                | "noscript"
+                | "iframe"
+                | "svg"
+                | "math"
+                | "template"
+                | "head"
+                | "title"
+                | "form"
+                | "button"
+                | "select"
+                | "textarea"
+                | "video"
+                | "audio"
+                | "object"
+                | "embed"
+                | "canvas"
+        )
+    }
+
+    fn is_block(name: &str) -> bool {
+        matches!(
+            name,
+            "p" | "div"
+                | "section"
+                | "article"
+                | "header"
+                | "footer"
+                | "main"
+                | "aside"
+                | "nav"
+                | "figure"
+                | "figcaption"
+                | "table"
+                | "thead"
+                | "tbody"
+                | "tr"
+                | "dl"
+                | "dt"
+                | "dd"
+                | "details"
+                | "summary"
+                | "center"
+                | "address"
+                | "body"
+                | "html"
+        )
+    }
+
     fn new(base: Option<&'a Url>) -> Self {
         Self {
             base,
@@ -142,7 +199,7 @@ impl<'a> Converter<'a> {
     }
 
     fn open_element(&mut self, element: &Element) {
-        if self.skip_depth > 0 || is_skipped(element.name()) {
+        if self.skip_depth > 0 || Self::is_skipped(element.name()) {
             self.skip_depth += 1;
             return;
         }
@@ -219,7 +276,7 @@ impl<'a> Converter<'a> {
                 self.pre_depth = self.pre_depth.saturating_add(1);
                 Frame::Pre
             }
-            _ if is_block(name) => {
+            _ if Self::is_block(name) => {
                 self.flush();
                 Frame::Block
             }
@@ -295,7 +352,7 @@ impl<'a> Converter<'a> {
         let Some(url) = element.attr("src").and_then(|src| self.resolve(src)) else {
             return;
         };
-        let alt = clean_line(element.attr("alt").unwrap_or_default(), 200);
+        let alt = Bounded::clean_line(element.attr("alt").unwrap_or_default(), 200);
         self.flush();
         self.push_block(Block::Image { alt, url });
     }
@@ -421,57 +478,4 @@ impl<'a> Converter<'a> {
         }
         Article { blocks: self.blocks, truncated: self.truncated }
     }
-}
-
-fn is_skipped(name: &str) -> bool {
-    matches!(
-        name,
-        "script"
-            | "style"
-            | "noscript"
-            | "iframe"
-            | "svg"
-            | "math"
-            | "template"
-            | "head"
-            | "title"
-            | "form"
-            | "button"
-            | "select"
-            | "textarea"
-            | "video"
-            | "audio"
-            | "object"
-            | "embed"
-            | "canvas"
-    )
-}
-
-fn is_block(name: &str) -> bool {
-    matches!(
-        name,
-        "p" | "div"
-            | "section"
-            | "article"
-            | "header"
-            | "footer"
-            | "main"
-            | "aside"
-            | "nav"
-            | "figure"
-            | "figcaption"
-            | "table"
-            | "thead"
-            | "tbody"
-            | "tr"
-            | "dl"
-            | "dt"
-            | "dd"
-            | "details"
-            | "summary"
-            | "center"
-            | "address"
-            | "body"
-            | "html"
-    )
 }

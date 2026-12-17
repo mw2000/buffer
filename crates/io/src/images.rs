@@ -5,7 +5,7 @@
 //! of blocking worker threads over a bounded queue, so pictures share no
 //! threads with feed fetches and never touch the UI thread.
 
-use buffer_model::limits::{IMAGE_BYTES_MAX, IMAGE_FETCH_INFLIGHT_MAX, IMAGE_QUEUE_MAX};
+use buffer_model::{IMAGE_BYTES_MAX, IMAGE_FETCH_INFLIGHT_MAX, IMAGE_QUEUE_MAX};
 use futures::FutureExt as _;
 use futures::channel::oneshot;
 use futures::future::BoxFuture;
@@ -14,7 +14,8 @@ use gpui::http_client::{
 };
 
 /// One download for a worker; the reply carries the body or why it failed.
-struct Download {
+#[derive(Debug)]
+pub struct Download {
     url: String,
     reply: oneshot::Sender<Result<Vec<u8>, String>>,
 }
@@ -32,33 +33,16 @@ impl ImageClient {
     /// Fails if a worker thread cannot start.
     pub fn start() -> std::io::Result<Self> {
         let (downloads, queue) = flume::bounded::<Download>(IMAGE_QUEUE_MAX);
-        let agent = crate::fetcher::agent();
+        let agent = crate::HttpFetcher::agent();
         for index in 0..IMAGE_FETCH_INFLIGHT_MAX {
             let agent = agent.clone();
             let queue = queue.clone();
             std::thread::Builder::new()
                 .name(format!("image-{index}"))
-                .spawn(move || work(&agent, &queue))?;
+                .spawn(move || Self::work(&agent, &queue))?;
         }
         Ok(Self { downloads })
     }
-}
-
-fn work(agent: &ureq::Agent, queue: &flume::Receiver<Download>) {
-    for download in queue {
-        let body = fetch(agent, &download.url);
-        let _ = download.reply.send(body); // The image may no longer be wanted.
-    }
-}
-
-#[tracing::instrument(name = "image.fetch", level = "debug", skip(agent))]
-fn fetch(agent: &ureq::Agent, url: &str) -> Result<Vec<u8>, String> {
-    let limit = u64::try_from(IMAGE_BYTES_MAX).unwrap_or(u64::MAX);
-    let mut response = agent.get(url).call().map_err(|error| error.to_string())?;
-    let body = response.body_mut().with_config().limit(limit).read_to_vec();
-    let body = body.map_err(|error| error.to_string())?;
-    assert!(body.len() <= IMAGE_BYTES_MAX);
-    Ok(body)
 }
 
 impl HttpClient for ImageClient {
@@ -90,5 +74,24 @@ impl HttpClient for ImageClient {
             Ok(Response::builder().status(200).body(AsyncBody::from(body))?)
         }
         .boxed()
+    }
+}
+
+impl ImageClient {
+    fn work(agent: &ureq::Agent, queue: &flume::Receiver<Download>) {
+        for download in queue {
+            let body = Self::fetch(agent, &download.url);
+            let _ = download.reply.send(body); // The image may no longer be wanted.
+        }
+    }
+
+    #[tracing::instrument(name = "image.fetch", level = "debug", skip(agent))]
+    fn fetch(agent: &ureq::Agent, url: &str) -> Result<Vec<u8>, String> {
+        let limit = u64::try_from(IMAGE_BYTES_MAX).unwrap_or(u64::MAX);
+        let mut response = agent.get(url).call().map_err(|error| error.to_string())?;
+        let body = response.body_mut().with_config().limit(limit).read_to_vec();
+        let body = body.map_err(|error| error.to_string())?;
+        assert!(body.len() <= IMAGE_BYTES_MAX);
+        Ok(body)
     }
 }

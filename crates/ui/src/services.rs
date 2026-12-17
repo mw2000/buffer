@@ -1,0 +1,56 @@
+//! The engine and the threads behind the window, started before it opens.
+
+use std::path::PathBuf;
+use std::time::Instant;
+
+use buffer_engine::Engine;
+use buffer_io::{FsDisk, HttpFetcher, Persistence, SystemClock};
+use buffer_model::Clock as _;
+use buffer_storage::Journal;
+use gpui::WindowBackgroundAppearance;
+
+use crate::{Backdrop, Frames};
+
+/// The reader's engine and the threads behind it, started on a data
+/// directory before any window exists.
+pub struct Services {
+    /// The live library and its fetch loop.
+    pub engine: Engine,
+    /// The fetch worker threads.
+    pub fetcher: HttpFetcher,
+    /// The journal's thread.
+    pub persistence: Persistence,
+    /// Fires whenever a fetch completes.
+    pub wake: flume::Receiver<()>,
+    /// Frame timing, started at launch.
+    pub frames: Frames,
+    /// Whether the compositor blurs behind the window.
+    pub backdrop: Backdrop,
+}
+
+impl Services {
+    /// Recovers the library in `dir` and starts the fetch and persistence
+    /// threads. `launched` is when the process started, for the startup time.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the library cannot be read or a thread cannot start.
+    pub fn start(dir: PathBuf, launched: Instant) -> Result<Self, String> {
+        let shown = dir.display().to_string();
+        let disk = FsDisk::open(dir).map_err(|error| format!("{shown}: {error}"))?;
+        let (journal, _recovery) = Journal::open(disk).map_err(|error| error.to_string())?;
+        let clock = SystemClock::default();
+        let engine = Engine::new(journal.replica().clone(), SystemClock::seed(), clock.now());
+        let persistence = Persistence::start(journal).map_err(|error| error.to_string())?;
+        let (wake_sender, wake) = flume::bounded::<()>(1);
+        let fetcher = HttpFetcher::start(&wake_sender).map_err(|error| error.to_string())?;
+        let frames = Frames::new(launched);
+        Ok(Self { engine, fetcher, persistence, wake, frames, backdrop: Backdrop::detect() })
+    }
+
+    /// The window background the desktop supports: blurred or opaque.
+    #[must_use]
+    pub fn window_background(&self) -> WindowBackgroundAppearance {
+        self.backdrop.window_background()
+    }
+}

@@ -699,8 +699,6 @@ version = "0.2.0"
 dependencies = [
  "buffer-io",
  "buffer-ui",
- "dirs 6.0.0",
- "gpui",
  "tracing",
 ]
 

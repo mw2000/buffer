@@ -8,11 +8,12 @@ repository.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-buffer-ingest.workspace = true
 buffer-model.workspace = true
-serde.workspace = true
-thiserror.workspace = true
+buffer-ingest.workspace = true
+
 url.workspace = true
+thiserror.workspace = true
+serde = { workspace = true, features = ["derive", "rc"] }
 
 [lints]
 workspace = true

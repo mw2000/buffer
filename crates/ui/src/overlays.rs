@@ -6,11 +6,13 @@ use gpui::{
     SharedString, Stateful, Styled, anchored, deferred, div, prelude::*, px,
 };
 
-use crate::glass::{self, Elevation};
-use crate::menus::MenuItem;
-use crate::reader::Reader;
-use crate::sheets::{AddFeedField, Deletion, NameTarget, Sheet};
-use crate::theme::{Theme, shape};
+use crate::{
+    AddFeedField, Deletion, Elevation, Glass, MenuItem, NameTarget, Reader, Shape, Sheet, Theme,
+};
+
+/// Small form controls shared by sheets and the toolbar.
+#[derive(Clone, Copy, Debug)]
+pub struct Controls;
 
 const SHEET_WIDTH: f32 = 460.0;
 const FIELD_LABEL_WIDTH: f32 = 64.0;
@@ -22,7 +24,7 @@ const CONTROL_HEIGHT: f32 = 30.0;
 impl Reader {
     /// The open sheet, centred near the top of the window over a dimmed
     /// backdrop that swallows clicks, as a modal must.
-    pub(crate) fn render_sheet(&self, cx: &mut Context<'_, Self>) -> impl IntoElement {
+    pub fn render_sheet(&self, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let theme = self.theme;
         let body = match &self.sheet {
             Some(Sheet::AddFeed(_)) => self.render_add_feed(cx),
@@ -41,10 +43,10 @@ impl Reader {
             .bg(theme.scrim)
             .occlude()
             .child(
-                glass::surface(&theme, theme.glass, Elevation::Sheet)
+                Glass::surface(&theme, theme.glass, Elevation::Sheet)
                     .w(px(SHEET_WIDTH))
                     .p_6()
-                    .rounded(px(shape::SHEET_RADIUS))
+                    .rounded(px(Shape::SHEET_RADIUS))
                     .flex()
                     .flex_col()
                     .gap_4()
@@ -57,7 +59,7 @@ impl Reader {
         let Some(Sheet::AddFeed(sheet)) = &self.sheet else { return div().into_any_element() };
         let finding = sheet.finding.is_some();
         let focus = sheet.focus;
-        let url_field = field(
+        let url_field = Controls::field(
             &theme,
             "add-url",
             &sheet.url,
@@ -65,11 +67,14 @@ impl Reader {
             focus == AddFeedField::Url,
         )
         .on_click(cx.listener(|this, _, _, cx| this.focus_add_feed_field(AddFeedField::Url, cx)));
-        let name_field =
-            field(&theme, "add-name", &sheet.name, "Optional", focus == AddFeedField::Name)
-                .on_click(
-                    cx.listener(|this, _, _, cx| this.focus_add_feed_field(AddFeedField::Name, cx)),
-                );
+        let name_field = Controls::field(
+            &theme,
+            "add-name",
+            &sheet.name,
+            "Optional",
+            focus == AddFeedField::Name,
+        )
+        .on_click(cx.listener(|this, _, _, cx| this.focus_add_feed_field(AddFeedField::Name, cx)));
         let cancel = cx.listener(|this, _: &ClickEvent, _, cx| this.cancel_sheet(cx));
         let add = cx.listener(|this, _: &ClickEvent, _, cx| this.submit_sheet(cx));
         let footer = if finding {
@@ -82,22 +87,22 @@ impl Reader {
             .flex_col()
             .gap_3()
             .child(div().text_size(px(15.0)).font_weight(FontWeight::BOLD).child("Add Feed"))
-            .child(labelled(&theme, "URL:", url_field.into_any_element()))
-            .child(labelled(&theme, "Name:", name_field.into_any_element()))
-            .child(labelled(
+            .child(Controls::labelled(&theme, "URL:", url_field.into_any_element()))
+            .child(Controls::labelled(&theme, "Name:", name_field.into_any_element()))
+            .child(Controls::labelled(
                 &theme,
                 "Folder:",
                 self.render_folder_list(focus == AddFeedField::Folder, cx),
             ))
-            .children(sheet.error.clone().map(|error| error_text(&theme, error)))
+            .children(sheet.error.clone().map(|error| Controls::error_text(&theme, error)))
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap_2()
                     .child(footer)
-                    .child(button(&theme, "add-cancel", "Cancel", false).on_click(cancel))
-                    .child(button(&theme, "add-ok", "Add", !finding).on_click(add)),
+                    .child(Controls::button(&theme, "add-cancel", "Cancel", false).on_click(cancel))
+                    .child(Controls::button(&theme, "add-ok", "Add", !finding).on_click(add)),
             )
             .into_any_element()
     }
@@ -115,7 +120,7 @@ impl Reader {
                 .gap_2()
                 .h(px(26.0))
                 .px_2()
-                .rounded(px(shape::ITEM_RADIUS - 2.0))
+                .rounded(px(Shape::ITEM_RADIUS - 2.0))
                 .cursor_pointer()
                 .when(chosen, |row| row.bg(theme.selection).text_color(theme.on_selection))
                 .when(!chosen, |row| row.hover(|row| row.bg(theme.hover)))
@@ -129,7 +134,7 @@ impl Reader {
             .max_h(px(FOLDER_LIST_HEIGHT_MAX))
             .overflow_y_scroll()
             .p_1()
-            .rounded(px(shape::FIELD_RADIUS))
+            .rounded(px(Shape::FIELD_RADIUS))
             .border_2()
             .border_color(if focused { theme.unread_dot } else { gpui::transparent_black() })
             .bg(theme.control)
@@ -152,19 +157,22 @@ impl Reader {
             .flex_col()
             .gap_3()
             .child(div().text_size(px(15.0)).font_weight(FontWeight::BOLD).child(title))
-            .child(labelled(
+            .child(Controls::labelled(
                 &theme,
                 label,
-                field(&theme, "name-field", &sheet.text, placeholder, true).into_any_element(),
+                Controls::field(&theme, "name-field", &sheet.text, placeholder, true)
+                    .into_any_element(),
             ))
-            .children(sheet.error.clone().map(|error| error_text(&theme, error)))
+            .children(sheet.error.clone().map(|error| Controls::error_text(&theme, error)))
             .child(
                 div()
                     .flex()
                     .justify_end()
                     .gap_2()
-                    .child(button(&theme, "name-cancel", "Cancel", false).on_click(cancel))
-                    .child(button(&theme, "name-ok", ok, true).on_click(submit)),
+                    .child(
+                        Controls::button(&theme, "name-cancel", "Cancel", false).on_click(cancel),
+                    )
+                    .child(Controls::button(&theme, "name-ok", ok, true).on_click(submit)),
             )
             .into_any_element()
     }
@@ -207,14 +215,16 @@ impl Reader {
                     .flex()
                     .justify_end()
                     .gap_2()
-                    .child(button(&theme, "delete-cancel", "Cancel", false).on_click(cancel))
-                    .child(button(&theme, "delete-ok", "Delete", true).on_click(delete)),
+                    .child(
+                        Controls::button(&theme, "delete-cancel", "Cancel", false).on_click(cancel),
+                    )
+                    .child(Controls::button(&theme, "delete-ok", "Delete", true).on_click(delete)),
             )
             .into_any_element()
     }
 
     /// The open context menu, drawn above everything at the click.
-    pub(crate) fn render_menu(&self, cx: &mut Context<'_, Self>) -> impl IntoElement {
+    pub fn render_menu(&self, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let theme = self.theme;
         let Some(menu) = &self.menu else { return div().into_any_element() };
         let items = menu.items.iter().enumerate().map(|(index, item)| match item {
@@ -230,7 +240,7 @@ impl Reader {
                     .px(px(10.0))
                     .flex()
                     .items_center()
-                    .rounded(px(shape::ITEM_RADIUS))
+                    .rounded(px(Shape::ITEM_RADIUS))
                     .cursor_pointer()
                     .when(highlighted, |row| row.bg(theme.selection).text_color(theme.on_selection))
                     .hover(|row| row.bg(theme.selection).text_color(theme.on_selection))
@@ -249,11 +259,11 @@ impl Reader {
             .on_mouse_down(MouseButton::Right, cx.listener(Self::close_menu))
             .child(deferred(
                 anchored().position(menu.position).snap_to_window().child(
-                    glass::surface(&theme, theme.glass, Elevation::Menu)
+                    Glass::surface(&theme, theme.glass, Elevation::Menu)
                         .id("menu")
                         .w(px(MENU_WIDTH))
                         .p(px(5.0))
-                        .rounded(px(shape::MENU_RADIUS))
+                        .rounded(px(Shape::MENU_RADIUS))
                         .text_size(px(13.0))
                         .text_color(theme.title)
                         .occlude()
@@ -276,101 +286,108 @@ impl Reader {
     }
 }
 
-/// A push button; the default one is filled with the accent colour.
-pub(crate) fn button(
-    theme: &Theme,
-    id: &'static str,
-    label: &'static str,
-    default: bool,
-) -> Stateful<gpui::Div> {
-    let (bg, fg): (Hsla, Hsla) =
-        if default { (theme.selection, theme.on_selection) } else { (theme.control, theme.title) };
-    div()
-        .id(id)
-        .h(px(CONTROL_HEIGHT))
-        .min_w(px(84.0))
-        .px_5()
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded_full()
-        .bg(bg)
-        .text_color(fg)
-        .text_size(px(13.0))
-        .font_weight(if default { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
-        .cursor_pointer()
-        .hover(|button| button.opacity(0.88))
-        .active(|button| button.opacity(0.75))
-        .child(label)
-}
+impl Controls {
+    /// A push button; the default one is filled with the accent colour.
+    #[must_use]
+    pub fn button(
+        theme: &Theme,
+        id: &'static str,
+        label: &'static str,
+        default: bool,
+    ) -> Stateful<gpui::Div> {
+        let (bg, fg): (Hsla, Hsla) = if default {
+            (theme.selection, theme.on_selection)
+        } else {
+            (theme.control, theme.title)
+        };
+        div()
+            .id(id)
+            .h(px(CONTROL_HEIGHT))
+            .min_w(px(84.0))
+            .px_5()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_full()
+            .bg(bg)
+            .text_color(fg)
+            .text_size(px(13.0))
+            .font_weight(if default { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
+            .cursor_pointer()
+            .hover(|button| button.opacity(0.88))
+            .active(|button| button.opacity(0.75))
+            .child(label)
+    }
 
-/// A one-line text field showing `text`, or a placeholder; focused fields
-/// have an accent ring and a caret.
-fn field(
-    theme: &Theme,
-    id: &'static str,
-    text: &str,
-    placeholder: &'static str,
-    focused: bool,
-) -> Stateful<gpui::Div> {
-    let content = if text.is_empty() {
-        div().text_color(theme.secondary).child(placeholder)
-    } else {
-        div().text_color(theme.title).child(SharedString::from(text.to_owned()))
-    };
-    let caret = div().w(px(1.5)).h(px(16.0)).bg(theme.unread_dot);
-    // The caret goes after the text; the placeholder sits after the caret.
-    let (first, second) = if text.is_empty() {
-        (caret.into_any_element(), content.into_any_element())
-    } else {
-        (content.into_any_element(), caret.into_any_element())
-    };
-    div()
-        .id(id)
-        .w_full()
-        .h(px(CONTROL_HEIGHT + 2.0))
-        .px(px(10.0))
-        .flex()
-        .items_center()
-        .overflow_hidden()
-        .rounded(px(shape::FIELD_RADIUS))
-        .border_2()
-        .border_color(if focused { theme.unread_dot } else { gpui::transparent_black() })
-        .bg(theme.control)
-        .text_size(px(13.0))
-        .cursor_text()
-        .when(focused, |field| field.child(first).child(second))
-        .when(!focused, |field| {
-            if text.is_empty() {
-                field.child(div().text_color(theme.secondary).child(placeholder))
-            } else {
-                field
-                    .child(div().text_color(theme.title).child(SharedString::from(text.to_owned())))
-            }
-        })
-}
+    /// A one-line text field showing `text`, or a placeholder; focused fields
+    /// have an accent ring and a caret.
+    fn field(
+        theme: &Theme,
+        id: &'static str,
+        text: &str,
+        placeholder: &'static str,
+        focused: bool,
+    ) -> Stateful<gpui::Div> {
+        let content = if text.is_empty() {
+            div().text_color(theme.secondary).child(placeholder)
+        } else {
+            div().text_color(theme.title).child(SharedString::from(text.to_owned()))
+        };
+        let caret = div().w(px(1.5)).h(px(16.0)).bg(theme.unread_dot);
+        // The caret goes after the text; the placeholder sits after the caret.
+        let (first, second) = if text.is_empty() {
+            (caret.into_any_element(), content.into_any_element())
+        } else {
+            (content.into_any_element(), caret.into_any_element())
+        };
+        div()
+            .id(id)
+            .w_full()
+            .h(px(CONTROL_HEIGHT + 2.0))
+            .px(px(10.0))
+            .flex()
+            .items_center()
+            .overflow_hidden()
+            .rounded(px(Shape::FIELD_RADIUS))
+            .border_2()
+            .border_color(if focused { theme.unread_dot } else { gpui::transparent_black() })
+            .bg(theme.control)
+            .text_size(px(13.0))
+            .cursor_text()
+            .when(focused, |field| field.child(first).child(second))
+            .when(!focused, |field| {
+                if text.is_empty() {
+                    field.child(div().text_color(theme.secondary).child(placeholder))
+                } else {
+                    field.child(
+                        div().text_color(theme.title).child(SharedString::from(text.to_owned())),
+                    )
+                }
+            })
+    }
 
-fn labelled(theme: &Theme, label: &'static str, control: AnyElement) -> impl IntoElement {
-    div()
-        .flex()
-        .items_start()
-        .gap_2()
-        .child(
-            div()
-                .w(px(FIELD_LABEL_WIDTH))
-                .flex_none()
-                .pt(px(7.0))
-                .text_right()
-                .text_color(theme.secondary)
-                .child(label),
-        )
-        .child(div().flex_1().min_w_0().child(control))
-}
+    fn labelled(theme: &Theme, label: &'static str, control: AnyElement) -> impl IntoElement {
+        div()
+            .flex()
+            .items_start()
+            .gap_2()
+            .child(
+                div()
+                    .w(px(FIELD_LABEL_WIDTH))
+                    .flex_none()
+                    .pt(px(7.0))
+                    .text_right()
+                    .text_color(theme.secondary)
+                    .child(label),
+            )
+            .child(div().flex_1().min_w_0().child(control))
+    }
 
-fn error_text(theme: &Theme, error: String) -> impl IntoElement {
-    div()
-        .pl(px(FIELD_LABEL_WIDTH + 8.0))
-        .text_color(theme.danger)
-        .line_height(px(18.0))
-        .child(error)
+    fn error_text(theme: &Theme, error: String) -> impl IntoElement {
+        div()
+            .pl(px(FIELD_LABEL_WIDTH + 8.0))
+            .text_color(theme.danger)
+            .line_height(px(18.0))
+            .child(error)
+    }
 }

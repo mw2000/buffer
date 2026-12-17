@@ -8,19 +8,15 @@
 use core::fmt;
 
 use buffer_engine::{Command, Engine};
-use buffer_ingest::discovery::parse_input;
-use buffer_library::{EntryId, FolderId, Library, Op, OpError, SourceId, View, clean_name};
-use buffer_model::limits::{
-    ENTRIES_PER_SOURCE_MAX, FOLDERS_MAX, JOURNAL_BATCH_MAX, SOURCES_MAX, TITLE_BYTES_MAX,
+use buffer_ingest::Discovery;
+use buffer_library::{EntryId, FolderId, Library, Op, OpError, SourceId, View};
+use buffer_model::{
+    Clock, ENTRIES_PER_SOURCE_MAX, FOLDERS_MAX, JOURNAL_BATCH_MAX, Prng, SOURCES_MAX, SourceKind,
+    TITLE_BYTES_MAX, Timestamp,
 };
-use buffer_model::prng::Prng;
-use buffer_model::source::SourceKind;
-use buffer_model::time::{Clock, Timestamp};
-use buffer_storage::journal::{Journal, JournalError};
+use buffer_storage::{Journal, JournalError};
 
-use crate::disk::{DiskFaults, SimDisk};
-use crate::network::{SimClock, SimNetwork};
-use crate::web::{SIM_EPOCH, SimWeb};
+use crate::{DiskFaults, SIM_EPOCH, SimClock, SimDisk, SimNetwork, SimWeb};
 
 const SECOND: u64 = 1000;
 const MINUTE: u64 = 60 * SECOND;
@@ -39,23 +35,36 @@ const HEALTHY_DISK: DiskFaults = DiskFaults { append: 0, sync: 0, replace: 0 };
 /// Parameters of one run.
 #[derive(Clone, Copy, Debug)]
 pub struct Options {
+    /// Decides everything about the run.
     pub seed: u64,
+    /// Steps before the quiet phase.
     pub steps: u64,
 }
 
 /// What a run did, for the summary line.
 #[derive(Clone, Debug, Default)]
 pub struct Report {
+    /// The seed run.
     pub seed: u64,
+    /// Steps taken.
     pub steps: u64,
+    /// User actions performed.
     pub actions: u64,
+    /// Ops applied.
     pub ops: u64,
+    /// Simulated process crashes.
     pub crashes: u64,
+    /// Bytes of torn journal tail cut off by recovery.
     pub torn_bytes: usize,
+    /// Fetches completed.
     pub fetches: u64,
+    /// Sources at the end.
     pub sources: usize,
+    /// Entries at the end.
     pub entries: usize,
+    /// The most entries at any step.
     pub max_entries: usize,
+    /// Bytes on the simulated disk at the end.
     pub disk_bytes: usize,
     /// Hash of the final library; equal seeds must give equal fingerprints.
     pub fingerprint: u64,
@@ -83,7 +92,9 @@ impl fmt::Display for Report {
     }
 }
 
-struct Simulation {
+/// A run in progress: the user's luck, the world, and the app under test.
+#[derive(Debug)]
+pub struct Simulation {
     rng: Prng,
     clock: SimClock,
     network: SimNetwork,
@@ -96,19 +107,6 @@ struct Simulation {
     /// Ops appended after the checkpoint, not yet known to be durable.
     pending: Vec<Op>,
     report: Report,
-}
-
-/// Runs one seed to completion. Panics on the first invariant violation.
-pub fn run(options: Options) -> Report {
-    let mut simulation = Simulation::new(options.seed);
-    for _ in 0..options.steps {
-        simulation.step();
-    }
-    simulation.quiesce();
-    simulation.crash_and_recover();
-    simulation.check();
-    simulation.report.steps = options.steps;
-    simulation.finish()
 }
 
 impl Simulation {
@@ -213,11 +211,11 @@ impl Simulation {
     }
 
     fn add_from_input(&mut self) {
-        let input = random_input(&mut self.rng);
-        let Ok(kind) = parse_input(&input) else { return };
-        assert_round_trips(&kind);
+        let input = Self::random_input(&mut self.rng);
+        let Ok(kind) = Discovery::parse_input(&input) else { return };
+        Self::assert_round_trips(&kind);
         let folder = self.random_folder();
-        let name = self.rng.chance(20).then(|| random_name(&mut self.rng));
+        let name = self.rng.chance(20).then(|| Self::random_name(&mut self.rng));
         let library = self.engine.library();
         let duplicate = library.find_source(&kind).is_some();
         let full = library.source_count() >= SOURCES_MAX;
@@ -235,13 +233,13 @@ impl Simulation {
         let source = library.find_source(&kind).and_then(|id| library.source(id));
         let source = source.expect("an added source is followed");
         assert_eq!(source.folder, folder);
-        let name = name.map(|name| clean_name(&name)).filter(|name| !name.is_empty());
+        let name = name.map(|name| Library::clean_name(&name)).filter(|name| !name.is_empty());
         assert_eq!(source.custom_name, name);
     }
 
     fn import_opml(&mut self) {
-        let document = random_opml(&mut self.rng);
-        let Ok(import) = buffer_opml::parse(document.as_bytes()) else { return };
+        let document = Self::random_opml(&mut self.rng);
+        let Ok(import) = buffer_opml::Opml::parse(document.as_bytes()) else { return };
         self.import(import);
     }
 
@@ -279,12 +277,15 @@ impl Simulation {
     /// folders. Importing it changes nothing.
     fn export_opml(&mut self) {
         let library = self.engine.library();
-        let document = buffer_opml::export(library);
+        let document = buffer_opml::Opml::export(library);
         if library.source_count() == 0 {
-            assert_eq!(buffer_opml::parse(document.as_bytes()), Err(buffer_opml::OpmlError::Empty));
+            assert_eq!(
+                buffer_opml::Opml::parse(document.as_bytes()),
+                Err(buffer_opml::OpmlError::Empty)
+            );
             return;
         }
-        let import = buffer_opml::parse(document.as_bytes()).expect("exported OPML parses");
+        let import = buffer_opml::Opml::parse(document.as_bytes()).expect("exported OPML parses");
         assert_eq!(import.skipped, 0);
         assert_eq!(import.feeds.len(), library.source_count());
         for feed in &import.feeds {
@@ -306,9 +307,9 @@ impl Simulation {
     }
 
     fn add_folder(&mut self) {
-        let name = random_name(&mut self.rng);
+        let name = Self::random_name(&mut self.rng);
         let library = self.engine.library();
-        let clean = clean_name(&name);
+        let clean = Library::clean_name(&name);
         let taken = library.find_folder(&clean).is_some();
         let full = library.folders().count() >= FOLDERS_MAX;
         match self.command(Command::AddFolder(name.clone())) {
@@ -322,8 +323,8 @@ impl Simulation {
 
     fn rename_folder(&mut self) {
         let Some(folder) = self.random_folder() else { return };
-        let name = random_name(&mut self.rng);
-        let clean = clean_name(&name);
+        let name = Self::random_name(&mut self.rng);
+        let clean = Library::clean_name(&name);
         let library = self.engine.library();
         let current = library.folder(folder).expect("picked from library").name.clone();
         let other = library.find_folder(&clean).is_some_and(|other| other != folder);
@@ -355,7 +356,7 @@ impl Simulation {
 
     fn rename_source(&mut self) {
         let Some(source) = self.random_source() else { return };
-        let name = self.rng.chance(70).then(|| random_name(&mut self.rng));
+        let name = self.rng.chance(70).then(|| Self::random_name(&mut self.rng));
         let before = self.engine.library().source(source).expect("picked").clone();
         match self.command(Command::RenameSource(source, name.clone())) {
             Ok(()) => assert_ne!(self.engine.library().source(source), Some(&before)),
@@ -363,7 +364,7 @@ impl Simulation {
             Err(error) => panic!("unexpected rejection of rename to {name:?}: {error}"),
         }
         let after = self.engine.library().source(source).expect("renaming keeps it");
-        let expected = name.map(|name| clean_name(&name)).filter(|name| !name.is_empty());
+        let expected = name.map(|name| Library::clean_name(&name)).filter(|name| !name.is_empty());
         match expected {
             Some(name) => assert_eq!(after.name(), name),
             None => assert_eq!(after.custom_name, None),
@@ -511,7 +512,7 @@ impl Simulation {
         }
         let library = self.engine.library();
         for source in library.sources() {
-            let shadowed = discovered_feed(&source.kind)
+            let shadowed = Self::discovered_feed(&source.kind)
                 .and_then(|kind| library.find_source(&kind))
                 .is_some_and(|other| other != source.id);
             if shadowed {
@@ -598,111 +599,128 @@ impl Simulation {
         self.report.fetches = self.network.counts().0;
         self.report.disk_bytes = self.disk.size();
         let data = serde_json::to_vec(&library.to_data()).expect("libraries always serialise");
-        self.report.fingerprint = buffer_model::hash::fnv1a(&[&data]);
+        self.report.fingerprint = buffer_model::Fnv1a::hash(&[&data]);
         self.report
     }
 }
 
-/// A name a user might give a folder or feed, good and bad.
-fn random_name(rng: &mut Prng) -> String {
-    let n = rng.range(0..12);
-    match rng.range(0..9) {
-        0 => format!("Folder {n}"),
-        1 => format!("FOLDER {n}"), // Same as above, ignoring case.
-        2 => format!("  Folder\n\t{n}  "), // Same again, once cleaned.
-        3 => String::new(),
-        4 => "   ".to_owned(),
-        5 => "Ünïcödé 🚀".to_owned(),
-        6 => "x".repeat(TITLE_BYTES_MAX + 50),
-        7 => format!("News & <Views> \"{n}\""),
-        _ => format!("Reading {n}"),
+impl Simulation {
+    /// Runs one seed to completion. Panics on the first invariant violation.
+    #[must_use]
+    pub fn run(options: Options) -> Report {
+        let mut simulation = Self::new(options.seed);
+        for _ in 0..options.steps {
+            simulation.step();
+        }
+        simulation.quiesce();
+        simulation.crash_and_recover();
+        simulation.check();
+        simulation.report.steps = options.steps;
+        simulation.finish()
     }
-}
 
-/// Text a user might type into the Add Feed sheet, good and bad.
-fn random_input(rng: &mut Prng) -> String {
-    let n = rng.range(0..40);
-    match rng.range(0..22) {
-        0 => format!("https://hnrss.org/newest?points={n}"),
-        1 => "https://hnrss.org/best".to_owned(),
-        2 => "news.ycombinator.com/rss".to_owned(),
-        3 => format!("ünïcödé{n}"),
-        4 => "Hacker News".to_owned(),
-        5 => format!("substack writer{n}"),
-        6 => format!("writer{n}"),
-        7 => format!("@writer{n}"),
-        8 => format!("writer{n}.substack.com"),
-        9 => format!("https://writer{n}.substack.com/p/some-post"),
-        10 => format!("blog{n}.example/feed.xml"),
-        11 => format!("http://blog{n}.example/atom.xml#fragment"),
-        12 => format!("home{n}.example"),
-        13 => "https://news.ycombinator.com/best".to_owned(),
-        14 => "~/subscriptions.opml".to_owned(),
-        15 => format!("substack substack{n}.example"),
-        16 => "ftp://files.example/feed".to_owned(),
-        17 => "   ".to_owned(),
-        18 => "!!! not a feed ???".to_owned(),
-        19 => "x".repeat(3_000),
-        20 => "ünïcödé 🚀".to_owned(),
-        _ => format!("https://blog{n}.example/rss"),
+    /// A name a user might give a folder or feed, good and bad.
+    fn random_name(rng: &mut Prng) -> String {
+        let n = rng.range(0..12);
+        match rng.range(0..9) {
+            0 => format!("Folder {n}"),
+            1 => format!("FOLDER {n}"), // Same as above, ignoring case.
+            2 => format!("  Folder\n\t{n}  "), // Same again, once cleaned.
+            3 => String::new(),
+            4 => "   ".to_owned(),
+            5 => "Ünïcödé 🚀".to_owned(),
+            6 => "x".repeat(TITLE_BYTES_MAX + 50),
+            7 => format!("News & <Views> \"{n}\""),
+            _ => format!("Reading {n}"),
+        }
     }
-}
 
-/// An OPML document with good, bad, nested, and duplicate outlines.
-fn random_opml(rng: &mut Prng) -> String {
-    let mut body = String::new();
-    let count = if rng.chance(5) { 300 } else { rng.range(0..30) };
-    for index in 0..count {
-        let n = rng.range(0..60);
-        let outline = match rng.range(0..10) {
-            0 => format!(
-                "<outline text=\"w{n}\" type=\"rss\" xmlUrl=\"https://writer{n}.substack.com/feed\"/>"
-            ),
-            1 => format!("<outline xmlUrl=\"https://blog{n}.example/feed?a=1&amp;b=2\"/>"),
-            2 => "<outline text=\"no url\"/>".to_owned(),
-            3 => "<outline xmlUrl=\"not a url\"/>".to_owned(),
-            4 => format!(
-                "<outline text=\"Folder {}\"><outline xmlUrl=\"https://nested{n}.example/feed\"/></outline>",
-                n % 5
-            ),
-            // Deep nesting: the feed goes into the outermost folder.
-            9 => format!(
-                "<outline title=\"Deep {}\"><outline text=\"inner\"><outline text=\"innermost\">\
+    /// Text a user might type into the Add Feed sheet, good and bad.
+    fn random_input(rng: &mut Prng) -> String {
+        let n = rng.range(0..40);
+        match rng.range(0..22) {
+            0 => format!("https://hnrss.org/newest?points={n}"),
+            1 => "https://hnrss.org/best".to_owned(),
+            2 => "news.ycombinator.com/rss".to_owned(),
+            3 => format!("ünïcödé{n}"),
+            4 => "Hacker News".to_owned(),
+            5 => format!("substack writer{n}"),
+            6 => format!("writer{n}"),
+            7 => format!("@writer{n}"),
+            8 => format!("writer{n}.substack.com"),
+            9 => format!("https://writer{n}.substack.com/p/some-post"),
+            10 => format!("blog{n}.example/feed.xml"),
+            11 => format!("http://blog{n}.example/atom.xml#fragment"),
+            12 => format!("home{n}.example"),
+            13 => "https://news.ycombinator.com/best".to_owned(),
+            14 => "~/subscriptions.opml".to_owned(),
+            15 => format!("substack substack{n}.example"),
+            16 => "ftp://files.example/feed".to_owned(),
+            17 => "   ".to_owned(),
+            18 => "!!! not a feed ???".to_owned(),
+            19 => "x".repeat(3_000),
+            20 => "ünïcödé 🚀".to_owned(),
+            _ => format!("https://blog{n}.example/rss"),
+        }
+    }
+
+    /// An OPML document with good, bad, nested, and duplicate outlines.
+    fn random_opml(rng: &mut Prng) -> String {
+        let mut body = String::new();
+        let count = if rng.chance(5) { 300 } else { rng.range(0..30) };
+        for index in 0..count {
+            let n = rng.range(0..60);
+            let outline = match rng.range(0..10) {
+                0 => format!(
+                    "<outline text=\"w{n}\" type=\"rss\" xmlUrl=\"https://writer{n}.substack.com/feed\"/>"
+                ),
+                1 => format!("<outline xmlUrl=\"https://blog{n}.example/feed?a=1&amp;b=2\"/>"),
+                2 => "<outline text=\"no url\"/>".to_owned(),
+                3 => "<outline xmlUrl=\"not a url\"/>".to_owned(),
+                4 => format!(
+                    "<outline text=\"Folder {}\"><outline xmlUrl=\"https://nested{n}.example/feed\"/></outline>",
+                    n % 5
+                ),
+                // Deep nesting: the feed goes into the outermost folder.
+                9 => format!(
+                    "<outline title=\"Deep {}\"><outline text=\"inner\"><outline text=\"innermost\">\
                  <outline xmlUrl=\"https://deep{n}.example/feed\"/></outline></outline></outline>",
-                n % 3
-            ),
-            5 => "<outline xmlUrl=\"https://hnrss.org/frontpage\"/>".to_owned(),
-            6 => format!("<outline XMLURL=\"https://upper{n}.example/feed\"/>"),
-            _ => format!("<outline xmlUrl=\"https://bulk{index}.example/feed\"/>"),
-        };
-        body.push_str(&outline);
+                    n % 3
+                ),
+                5 => "<outline xmlUrl=\"https://hnrss.org/frontpage\"/>".to_owned(),
+                6 => format!("<outline XMLURL=\"https://upper{n}.example/feed\"/>"),
+                _ => format!("<outline xmlUrl=\"https://bulk{index}.example/feed\"/>"),
+            };
+            body.push_str(&outline);
+        }
+        let document = format!(
+            "<?xml version=\"1.0\"?><opml version=\"2.0\"><head/><body>{body}</body></opml>"
+        );
+        if rng.chance(5) {
+            return document[..document.len() / 2].to_owned(); // Truncated file.
+        }
+        document
     }
-    let document =
-        format!("<?xml version=\"1.0\"?><opml version=\"2.0\"><head/><body>{body}</body></opml>");
-    if rng.chance(5) {
-        return document[..document.len() / 2].to_owned(); // Truncated file.
+
+    /// The feed a synthetic home page links to, after its redirect to `www.`
+    /// (see `SimWeb::serve`).
+    fn discovered_feed(kind: &SourceKind) -> Option<SourceKind> {
+        let SourceKind::Feed { url } = kind else { return None };
+        let url = url::Url::parse(url).ok()?;
+        let host = url.host_str()?;
+        (host.starts_with("home") && url.path() == "/")
+            .then(|| SourceKind::Feed { url: format!("https://www.{host}/feed.xml") })
     }
-    document
-}
 
-/// The feed a synthetic home page links to, after its redirect to `www.`
-/// (see `web::SimWeb::serve`).
-fn discovered_feed(kind: &SourceKind) -> Option<SourceKind> {
-    let SourceKind::Feed { url } = kind else { return None };
-    let url = url::Url::parse(url).ok()?;
-    let host = url.host_str()?;
-    (host.starts_with("home") && url.path() == "/")
-        .then(|| SourceKind::Feed { url: format!("https://www.{host}/feed.xml") })
-}
-
-/// What `parse_input` returns must survive being typed back in.
-fn assert_round_trips(kind: &SourceKind) {
-    let url = kind.feed_url();
-    let parsed = url::Url::parse(&url).expect("feed URLs are absolute");
-    assert!(matches!(parsed.scheme(), "http" | "https"));
-    let custom_domain_substack =
-        matches!(kind, SourceKind::Substack { host } if !host.ends_with(".substack.com"));
-    if !custom_domain_substack {
-        assert_eq!(parse_input(&url), Ok(kind.clone()), "{url} does not round-trip");
+    /// What `Discovery::parse_input` returns must survive being typed back in.
+    fn assert_round_trips(kind: &SourceKind) {
+        let url = kind.feed_url();
+        let parsed = url::Url::parse(&url).expect("feed URLs are absolute");
+        assert!(matches!(parsed.scheme(), "http" | "https"));
+        let custom_domain_substack =
+            matches!(kind, SourceKind::Substack { host } if !host.ends_with(".substack.com"));
+        if !custom_domain_substack {
+            assert_eq!(Discovery::parse_input(&url), Ok(kind.clone()), "{url} does not round-trip");
+        }
     }
 }

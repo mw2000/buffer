@@ -13,12 +13,13 @@ name = "fuzz"
 path = "src/main.rs"
 
 [dependencies]
+buffer-opml.workspace = true
+buffer-model.workspace = true
 buffer-engine.workspace = true
 buffer-ingest.workspace = true
 buffer-library.workspace = true
-buffer-model.workspace = true
-buffer-opml.workspace = true
 buffer-storage.workspace = true
+
 url.workspace = true
 
 [lints]

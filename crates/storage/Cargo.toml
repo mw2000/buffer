@@ -8,13 +8,14 @@ repository.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-buffer-library.workspace = true
 buffer-model.workspace = true
-crc32fast.workspace = true
-opentelemetry.workspace = true
-serde_json.workspace = true
-thiserror.workspace = true
+buffer-library.workspace = true
+
 tracing.workspace = true
+crc32fast.workspace = true
+thiserror.workspace = true
+serde_json.workspace = true
+opentelemetry = { workspace = true, features = ["trace", "metrics"] }
 
 [lints]
 workspace = true

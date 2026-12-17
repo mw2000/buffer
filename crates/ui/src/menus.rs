@@ -5,55 +5,68 @@
 
 use buffer_engine::Command;
 use buffer_library::{EntryId, FolderId, SourceId, View as Filter};
-use buffer_model::time::Clock as _;
+use buffer_model::Clock as _;
 use gpui::{ClipboardItem, Context, Pixels, Point};
 
-use crate::reader::Reader;
-use crate::sheets::{Deletion, NameTarget};
+use crate::{Deletion, NameTarget, Reader};
 
 /// Maximum number of items in one menu.
 const MENU_ITEMS_MAX: usize = 16;
 
 /// What a menu item does.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum MenuAction {
+pub enum MenuAction {
+    /// Open the Add Feed sheet.
     NewFeed,
+    /// Open the New Folder sheet.
     NewFolder,
+    /// Pick an OPML file and subscribe to its feeds.
     ImportOpml,
+    /// Save the subscriptions as an OPML file.
     ExportOpml,
     /// Mark every entry of a timeline read.
     MarkAllRead(Filter),
+    /// Open a URL in the browser.
     OpenUrl(String),
+    /// Copy a URL to the clipboard.
     CopyUrl(String),
+    /// Open the Rename sheet.
     Rename(NameTarget),
+    /// Ask before deleting a feed or folder.
     Delete(Deletion),
+    /// Mark one entry read or unread.
     SetRead(EntryId, bool),
+    /// Star or unstar one entry.
     SetStarred(EntryId, bool),
     /// Mark the entries listed above (`true`) or below an entry read.
     MarkAround(EntryId, bool),
+    /// Show a feed's timeline.
     SelectInSidebar(SourceId),
 }
 
 /// One row of a menu.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum MenuItem {
+pub enum MenuItem {
+    /// A labelled item and what choosing it does.
     Action(String, MenuAction),
+    /// A divider between groups of items.
     Separator,
 }
 
 /// An open menu.
 #[derive(Clone, Debug)]
-pub(crate) struct Menu {
+pub struct Menu {
     /// Window position of its top-left corner.
-    pub(crate) position: Point<Pixels>,
-    pub(crate) items: Vec<MenuItem>,
+    pub position: Point<Pixels>,
+    /// Its rows, top to bottom.
+    pub items: Vec<MenuItem>,
     /// The item under the keyboard, an index into `items`.
-    pub(crate) highlighted: Option<usize>,
+    pub highlighted: Option<usize>,
 }
 
 /// What was right-clicked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum MenuTarget {
+pub enum MenuTarget {
     /// A sidebar row.
     Sidebar(Filter),
     /// The sidebar outside any row.
@@ -64,13 +77,9 @@ pub(crate) enum MenuTarget {
     AddButton,
 }
 
-fn item(label: impl Into<String>, action: MenuAction) -> MenuItem {
-    MenuItem::Action(label.into(), action)
-}
-
 impl Reader {
     /// Opens the menu for `target` at `position`, if it has any items.
-    pub(crate) fn open_menu(
+    pub fn open_menu(
         &mut self,
         target: MenuTarget,
         position: Point<Pixels>,
@@ -91,15 +100,15 @@ impl Reader {
     fn menu_items(&self, target: MenuTarget) -> Vec<MenuItem> {
         match target {
             MenuTarget::SidebarSpace => vec![
-                item("New Feed…", MenuAction::NewFeed),
-                item("New Folder…", MenuAction::NewFolder),
+                Menu::item("New Feed…", MenuAction::NewFeed),
+                Menu::item("New Folder…", MenuAction::NewFolder),
             ],
             MenuTarget::AddButton => vec![
-                item("New Feed…", MenuAction::NewFeed),
-                item("New Folder…", MenuAction::NewFolder),
+                Menu::item("New Feed…", MenuAction::NewFeed),
+                Menu::item("New Folder…", MenuAction::NewFolder),
                 MenuItem::Separator,
-                item("Import Subscriptions…", MenuAction::ImportOpml),
-                item("Export Subscriptions…", MenuAction::ExportOpml),
+                Menu::item("Import Subscriptions…", MenuAction::ImportOpml),
+                Menu::item("Export Subscriptions…", MenuAction::ExportOpml),
             ],
             MenuTarget::Sidebar(Filter::Source(id)) => self.feed_items(id),
             MenuTarget::Sidebar(Filter::Folder(id)) => self.folder_items(id),
@@ -110,7 +119,7 @@ impl Reader {
 
     fn mark_all_read_item(&self, filter: Filter) -> Option<MenuItem> {
         let unread = self.engine.library().unread_in(filter, self.clock.now());
-        (unread > 0).then(|| item("Mark All as Read", MenuAction::MarkAllRead(filter)))
+        (unread > 0).then(|| Menu::item("Mark All as Read", MenuAction::MarkAllRead(filter)))
     }
 
     fn feed_items(&self, id: SourceId) -> Vec<MenuItem> {
@@ -121,18 +130,18 @@ impl Reader {
         }
         if let Some(home) = &source.site_url {
             items.extend([
-                item("Open Home Page", MenuAction::OpenUrl(home.clone())),
+                Menu::item("Open Home Page", MenuAction::OpenUrl(home.clone())),
                 MenuItem::Separator,
             ]);
         }
-        items.push(item("Copy Feed URL", MenuAction::CopyUrl(source.kind.feed_url())));
+        items.push(Menu::item("Copy Feed URL", MenuAction::CopyUrl(source.kind.feed_url())));
         if let Some(home) = &source.site_url {
-            items.push(item("Copy Home Page URL", MenuAction::CopyUrl(home.clone())));
+            items.push(Menu::item("Copy Home Page URL", MenuAction::CopyUrl(home.clone())));
         }
         items.extend([
             MenuItem::Separator,
-            item("Rename…", MenuAction::Rename(NameTarget::Source(id))),
-            item("Delete…", MenuAction::Delete(Deletion::Source(id))),
+            Menu::item("Rename…", MenuAction::Rename(NameTarget::Source(id))),
+            Menu::item("Delete…", MenuAction::Delete(Deletion::Source(id))),
         ]);
         items
     }
@@ -143,8 +152,8 @@ impl Reader {
             items.extend([mark, MenuItem::Separator]);
         }
         items.extend([
-            item("Rename…", MenuAction::Rename(NameTarget::Folder(id))),
-            item("Delete…", MenuAction::Delete(Deletion::Folder(id))),
+            Menu::item("Rename…", MenuAction::Rename(NameTarget::Folder(id))),
+            Menu::item("Delete…", MenuAction::Delete(Deletion::Folder(id))),
         ]);
         items
     }
@@ -159,31 +168,34 @@ impl Reader {
         });
         let mut items = vec![
             if entry.read {
-                item("Mark as Unread", MenuAction::SetRead(id, false))
+                Menu::item("Mark as Unread", MenuAction::SetRead(id, false))
             } else {
-                item("Mark as Read", MenuAction::SetRead(id, true))
+                Menu::item("Mark as Read", MenuAction::SetRead(id, true))
             },
             if entry.starred {
-                item("Mark as Unstarred", MenuAction::SetStarred(id, false))
+                Menu::item("Mark as Unstarred", MenuAction::SetStarred(id, false))
             } else {
-                item("Mark as Starred", MenuAction::SetStarred(id, true))
+                Menu::item("Mark as Starred", MenuAction::SetStarred(id, true))
             },
         ];
         if above {
-            items.push(item("Mark Above as Read", MenuAction::MarkAround(id, true)));
+            items.push(Menu::item("Mark Above as Read", MenuAction::MarkAround(id, true)));
         }
         if below {
-            items.push(item("Mark Below as Read", MenuAction::MarkAround(id, false)));
+            items.push(Menu::item("Mark Below as Read", MenuAction::MarkAround(id, false)));
         }
         if let Some(source) = library.source(entry.source) {
             let name = source.name();
             items.extend([
                 MenuItem::Separator,
-                item(format!("Select “{name}” in Sidebar"), MenuAction::SelectInSidebar(source.id)),
+                Menu::item(
+                    format!("Select “{name}” in Sidebar"),
+                    MenuAction::SelectInSidebar(source.id),
+                ),
             ]);
             if source.unread > 0 {
                 let filter = Filter::Source(source.id);
-                items.push(item(
+                items.push(Menu::item(
                     format!("Mark All as Read in “{name}”"),
                     MenuAction::MarkAllRead(filter),
                 ));
@@ -192,15 +204,15 @@ impl Reader {
         if let Some(url) = &entry.url {
             items.extend([
                 MenuItem::Separator,
-                item("Open in Browser", MenuAction::OpenUrl(url.clone())),
-                item("Copy Article URL", MenuAction::CopyUrl(url.clone())),
+                Menu::item("Open in Browser", MenuAction::OpenUrl(url.clone())),
+                Menu::item("Copy Article URL", MenuAction::CopyUrl(url.clone())),
             ]);
         }
         items
     }
 
     /// Runs a menu item and closes the menu.
-    pub(crate) fn choose(&mut self, action: MenuAction, cx: &mut Context<'_, Self>) {
+    pub fn choose(&mut self, action: MenuAction, cx: &mut Context<'_, Self>) {
         self.menu = None;
         match action {
             MenuAction::NewFeed => self.open_add_feed(cx),
@@ -234,7 +246,7 @@ impl Reader {
     }
 
     /// Arrow keys, Return, and Escape while a menu is open.
-    pub(crate) fn menu_key(&mut self, key: &str, cx: &mut Context<'_, Self>) {
+    pub fn menu_key(&mut self, key: &str, cx: &mut Context<'_, Self>) {
         let Some(menu) = &mut self.menu else { return };
         let actions: Vec<usize> = menu
             .items
@@ -264,5 +276,11 @@ impl Reader {
             _ => {}
         }
         cx.notify();
+    }
+}
+
+impl Menu {
+    fn item(label: impl Into<String>, action: MenuAction) -> MenuItem {
+        MenuItem::Action(label.into(), action)
     }
 }

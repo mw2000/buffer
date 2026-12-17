@@ -5,22 +5,23 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use buffer_engine::{FetchRequest, FetchResponse, Fetcher, RequestId};
-use buffer_ingest::ingest;
-use buffer_model::limits::FETCH_INFLIGHT_MAX;
-use buffer_model::prng::Prng;
-use buffer_model::time::{Clock, Timestamp};
+use buffer_ingest::FetchedFeed;
+use buffer_model::{Clock, FETCH_INFLIGHT_MAX, Prng, Timestamp};
 
-use crate::web::SimWeb;
+use crate::SimWeb;
 
 /// A clock that only moves when the simulator says so.
 #[derive(Clone, Debug)]
 pub struct SimClock(Rc<Cell<Timestamp>>);
 
 impl SimClock {
+    /// A clock stopped at `start`.
+    #[must_use]
     pub fn new(start: Timestamp) -> Self {
         Self(Rc::new(Cell::new(start)))
     }
 
+    /// Moves time forward.
     pub fn advance(&self, millis: u64) {
         self.0.set(Timestamp(self.0.get().0 + millis));
     }
@@ -46,6 +47,8 @@ pub struct SimNetwork {
 }
 
 impl SimNetwork {
+    /// A network over `web` that reads `clock` for delivery times.
+    #[must_use]
     pub fn new(clock: SimClock, web: SimWeb, seed: u64) -> Self {
         Self {
             clock,
@@ -57,6 +60,7 @@ impl SimNetwork {
         }
     }
 
+    /// The web behind the network, to turn its faults off.
     pub fn web_mut(&mut self) -> &mut SimWeb {
         &mut self.web
     }
@@ -67,10 +71,13 @@ impl SimNetwork {
     }
 
     /// Requests submitted and responses delivered over the network's lifetime.
+    #[must_use]
     pub fn counts(&self) -> (u64, u64) {
         (self.submitted, self.delivered)
     }
 
+    /// Responses not yet delivered.
+    #[must_use]
     pub fn inflight(&self) -> usize {
         self.pending.len()
     }
@@ -90,12 +97,10 @@ impl Fetcher for SimNetwork {
         self.assert_unique(request.id);
         let now = self.clock.now();
         let (latency, page) = self.web.get(&request.url, now, &mut self.rng);
-        assert!(
-            latency <= buffer_model::limits::FETCH_TIMEOUT,
-            "fetcher contract: bounded latency"
-        );
-        let result =
-            page.and_then(|page| Ok(ingest(&request.kind, &page.served_from, &page.body)?));
+        assert!(latency <= buffer_model::FETCH_TIMEOUT, "fetcher contract: bounded latency");
+        let result = page.and_then(|page| {
+            Ok(FetchedFeed::ingest(&request.kind, &page.served_from, &page.body)?)
+        });
         if let Ok(feed) = &result {
             for entry in &feed.entries {
                 entry.article.assert_valid();

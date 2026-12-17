@@ -1,10 +1,10 @@
 //! Byte-level mutations, drawn from a seeded [`Prng`] so every input a run
 //! tries can be reproduced from the seed.
 
-use buffer_model::prng::Prng;
+use buffer_model::Prng;
 
 /// Largest input the fuzzer builds; parsers see bodies up to this size.
-pub(crate) const INPUT_BYTES_MAX: usize = 64 * 1024;
+pub const INPUT_BYTES_MAX: usize = 64 * 1024;
 /// Most mutations stacked on one input.
 const MUTATIONS_MAX: usize = 8;
 /// Longest range one mutation copies, deletes, or inserts.
@@ -14,25 +14,28 @@ const INTERESTING: [u8; 12] =
     [0, 0x7f, 0x80, 0xff, b'<', b'>', b'/', b'"', b'&', b';', b'\n', b' '];
 
 /// Mutates inputs, splicing in a target's dictionary of tokens.
-pub(crate) struct Mutator {
+#[derive(Debug)]
+pub struct Mutator {
     rng: Prng,
     dictionary: &'static [&'static str],
 }
 
 impl Mutator {
-    pub(crate) fn new(seed: u64, dictionary: &'static [&'static str]) -> Self {
+    /// A mutator seeded with `seed` that splices from `dictionary`.
+    #[must_use]
+    pub fn new(seed: u64, dictionary: &'static [&'static str]) -> Self {
         assert!(!dictionary.is_empty(), "every target has a dictionary");
         Self { rng: Prng::new(seed), dictionary }
     }
 
     /// The generator, for choosing among corpus entries.
-    pub(crate) fn rng(&mut self) -> &mut Prng {
+    pub fn rng(&mut self) -> &mut Prng {
         &mut self.rng
     }
 
-    /// Applies one to [`MUTATIONS_MAX`] mutations to `input`; `other` is
+    /// Applies one to `MUTATIONS_MAX` mutations to `input`; `other` is
     /// another corpus entry to splice from.
-    pub(crate) fn mutate(&mut self, input: &mut Vec<u8>, other: &[u8]) {
+    pub fn mutate(&mut self, input: &mut Vec<u8>, other: &[u8]) {
         let count = 1 + self.rng.index(MUTATIONS_MAX);
         for _ in 0..count {
             match self.rng.index(8) {

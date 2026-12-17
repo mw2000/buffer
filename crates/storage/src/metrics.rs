@@ -11,29 +11,31 @@ use opentelemetry::metrics::Counter;
 
 /// The journal's instruments.
 #[derive(Debug)]
-pub(crate) struct Metrics {
+pub struct Metrics {
     /// Bytes appended to the journal.
-    pub(crate) journal_bytes: Counter<u64>,
+    pub journal_bytes: Counter<u64>,
     /// Snapshot compactions.
-    pub(crate) compactions: Counter<u64>,
+    pub compactions: Counter<u64>,
 }
 
-/// The process-wide instruments, created on first use. Install a meter
-/// provider before the first call for them to export anything.
-pub(crate) fn metrics() -> &'static Metrics {
-    static METRICS: OnceLock<Metrics> = OnceLock::new();
-    METRICS.get_or_init(|| {
-        let meter = global::meter("buffer-storage");
-        Metrics {
-            journal_bytes: meter
-                .u64_counter("buffer.journal.bytes")
-                .with_unit("By")
-                .with_description("Bytes appended to the journal")
-                .build(),
-            compactions: meter
-                .u64_counter("buffer.journal.compactions")
-                .with_description("Snapshot compactions")
-                .build(),
-        }
-    })
+impl Metrics {
+    /// The process-wide instruments, created on first use. Install a meter
+    /// provider before the first call for them to export anything.
+    pub fn get() -> &'static Self {
+        static METRICS: OnceLock<Metrics> = OnceLock::new();
+        METRICS.get_or_init(|| {
+            let meter = global::meter("buffer-storage");
+            Metrics {
+                journal_bytes: meter
+                    .u64_counter("buffer.journal.bytes")
+                    .with_unit("By")
+                    .with_description("Bytes appended to the journal")
+                    .build(),
+                compactions: meter
+                    .u64_counter("buffer.journal.compactions")
+                    .with_description("Snapshot compactions")
+                    .build(),
+            }
+        })
+    }
 }

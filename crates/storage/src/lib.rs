@@ -1,6 +1,10 @@
-//! Crash-safe storage for the library: a write-ahead journal with snapshot
-//! compaction and recovery, over a [`disk::Disk`] the caller injects.
+#![doc = include_str!("../README.md")]
 
-pub mod disk;
-pub mod journal;
+mod disk;
+pub use disk::{Disk, DiskError, FileName};
+
+mod journal;
+pub use journal::{Journal, JournalError, JournalFormat, Recovery};
+
 mod metrics;
+pub use metrics::Metrics;

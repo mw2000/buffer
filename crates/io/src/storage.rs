@@ -7,9 +7,8 @@ use std::path::{Path, PathBuf};
 use std::thread::JoinHandle;
 
 use buffer_library::Op;
-use buffer_model::limits::{JOURNAL_BATCH_MAX, JOURNAL_QUEUE_MAX};
-use buffer_storage::disk::{Disk, DiskError, FileName};
-use buffer_storage::journal::Journal;
+use buffer_model::{JOURNAL_BATCH_MAX, JOURNAL_QUEUE_MAX};
+use buffer_storage::{Disk, DiskError, FileName, Journal};
 
 /// [`Disk`] backed by two files in one directory.
 #[derive(Debug)]
@@ -43,16 +42,12 @@ impl FsDisk {
     }
 }
 
-fn disk_error(file: FileName, error: &std::io::Error) -> DiskError {
-    DiskError { file: file.as_str(), message: error.to_string() }
-}
-
 impl Disk for FsDisk {
     fn read(&mut self, file: FileName) -> Result<Option<Vec<u8>>, DiskError> {
         match fs::read(self.path(file)) {
             Ok(bytes) => Ok(Some(bytes)),
             Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(disk_error(file, &error)),
+            Err(error) => Err(Self::disk_error(file, &error)),
         }
     }
 
@@ -60,7 +55,7 @@ impl Disk for FsDisk {
         assert_eq!(file, FileName::Journal, "only the journal is appended to");
         self.journal_file().and_then(|journal| journal.write_all(bytes)).map_err(|error| {
             self.journal = None; // Reopen at the true end of file next time.
-            disk_error(file, &error)
+            Self::disk_error(file, &error)
         })
     }
 
@@ -68,7 +63,7 @@ impl Disk for FsDisk {
         assert_eq!(file, FileName::Journal, "only the journal is appended to");
         self.journal_file()
             .and_then(|journal| journal.sync_data())
-            .map_err(|error| disk_error(file, &error))
+            .map_err(|error| Self::disk_error(file, &error))
     }
 
     /// Write a temporary file, fsync it, rename it over the target, and fsync
@@ -79,27 +74,11 @@ impl Disk for FsDisk {
         }
         let target = self.path(file);
         let temporary = target.with_extension("tmp");
-        write_durably(&temporary, bytes)
+        Self::write_durably(&temporary, bytes)
             .and_then(|()| fs::rename(&temporary, &target))
-            .and_then(|()| sync_dir(&self.dir))
-            .map_err(|error| disk_error(file, &error))
+            .and_then(|()| Self::sync_dir(&self.dir))
+            .map_err(|error| Self::disk_error(file, &error))
     }
-}
-
-fn write_durably(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let mut file = File::create(path)?;
-    file.write_all(bytes)?;
-    file.sync_all()
-}
-
-#[cfg(unix)]
-fn sync_dir(dir: &Path) -> std::io::Result<()> {
-    File::open(dir)?.sync_all()
-}
-
-#[cfg(not(unix))]
-fn sync_dir(_dir: &Path) -> std::io::Result<()> {
-    Ok(()) // Windows cannot open directories; rename is durable there.
 }
 
 /// The persistence thread. The UI hands it ops that already applied to the
@@ -120,7 +99,7 @@ impl Persistence {
         let (sender, receiver) = flume::bounded::<Vec<Op>>(JOURNAL_QUEUE_MAX);
         let thread = std::thread::Builder::new()
             .name("persistence".to_owned())
-            .spawn(move || run(journal, &receiver))?;
+            .spawn(move || Self::run(journal, &receiver))?;
         Ok(Self { sender: Some(sender), thread: Some(thread) })
     }
 
@@ -152,16 +131,40 @@ impl Drop for Persistence {
     }
 }
 
-fn run(mut journal: Journal<FsDisk>, receiver: &flume::Receiver<Vec<Op>>) {
-    for batch in receiver {
-        if let Err(error) = journal.append(&batch) {
-            // Not lost: the journal keeps the ops and compacts on the next try.
-            tracing::warn!(%error, "journal write failed; will retry");
-        }
+impl FsDisk {
+    fn disk_error(file: FileName, error: &std::io::Error) -> DiskError {
+        DiskError { file: file.as_str(), message: error.to_string() }
     }
-    if journal.durable_seq() < journal.last_seq()
-        && let Err(error) = journal.compact()
-    {
-        tracing::error!(%error, "could not save the library on exit");
+
+    fn write_durably(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+        let mut file = File::create(path)?;
+        file.write_all(bytes)?;
+        file.sync_all()
+    }
+
+    #[cfg(unix)]
+    fn sync_dir(dir: &Path) -> std::io::Result<()> {
+        File::open(dir)?.sync_all()
+    }
+
+    #[cfg(not(unix))]
+    fn sync_dir(_dir: &Path) -> std::io::Result<()> {
+        Ok(()) // Windows cannot open directories; rename is durable there.
+    }
+}
+
+impl Persistence {
+    fn run(mut journal: Journal<FsDisk>, receiver: &flume::Receiver<Vec<Op>>) {
+        for batch in receiver {
+            if let Err(error) = journal.append(&batch) {
+                // Not lost: the journal keeps the ops and compacts on the next try.
+                tracing::warn!(%error, "journal write failed; will retry");
+            }
+        }
+        if journal.durable_seq() < journal.last_seq()
+            && let Err(error) = journal.compact()
+        {
+            tracing::error!(%error, "could not save the library on exit");
+        }
     }
 }
