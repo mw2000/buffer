@@ -18,7 +18,12 @@ use crate::{
 
 /// The sidebar column, including the inset around its floating panel.
 const SIDEBAR_WIDTH: f32 = 236.0 + 2.0 * Shape::SIDEBAR_INSET;
+/// The timeline's width when the window has room for it.
 const TIMELINE_WIDTH: f32 = 380.0;
+/// Narrow windows shrink the timeline, never below `TIMELINE_WIDTH_MIN`,
+/// so the article keeps `ARTICLE_WIDTH_MIN` for as long as it can.
+const TIMELINE_WIDTH_MIN: f32 = 300.0;
+const ARTICLE_WIDTH_MIN: f32 = 400.0;
 /// The floating toolbars' band; content scrolls underneath it.
 const TOOLBAR_HEIGHT: f32 = 52.0;
 /// The sidebar's controls share the toolbar row's centre line, as in
@@ -50,7 +55,7 @@ const ROW_ICON_GAP: f32 = 10.0;
 pub type Listener = Box<dyn Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static>;
 
 impl Render for Reader {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let started = Instant::now();
         let theme = self.theme;
         let root = div()
@@ -65,7 +70,7 @@ impl Render for Reader {
             .text_size(px(13.0));
         Self::bind_actions(root, cx)
             .child(self.render_sidebar(cx))
-            .child(self.render_timeline(cx))
+            .child(self.render_timeline(window, cx))
             .child(self.render_detail(cx))
             .children(self.status.is_some().then(|| self.render_status(cx)))
             .children(self.sheet.is_some().then(|| self.render_sheet(cx)))
@@ -98,7 +103,7 @@ impl Reader {
         let handle = &state.base_handle;
         let row_top = ROW_HEIGHT * f32::from(u16::try_from(index).unwrap_or(u16::MAX));
         let offset = -f32::from(handle.offset().y);
-        let visible = f32::from(handle.bounds().size.height) - TOOLBAR_HEIGHT - ROW_INSET;
+        let visible = f32::from(handle.bounds().size.height) - TOOLBAR_FADE - ROW_INSET;
         let in_view = row_top >= offset && row_top + ROW_HEIGHT <= offset + visible;
         if index == 0 || !in_view {
             handle.set_offset(point(px(0.0), px(-row_top)));
@@ -392,7 +397,7 @@ impl Reader {
         }
     }
 
-    fn render_timeline(&self, cx: &mut Context<'_, Self>) -> impl IntoElement {
+    fn render_timeline(&self, window: &Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let theme = self.theme;
         let unread = self.engine.library().unread_in(self.filter, self.clock.now());
         let unread = match self.filter {
@@ -420,8 +425,9 @@ impl Reader {
             )
             .track_scroll(self.entry_scroll.clone())
             // GPUI 0.2's uniform list offsets its items by twice the top and
-            // bottom padding, so half of each gives the toolbar's clearance.
-            .pt(px(TOOLBAR_HEIGHT / 2.0))
+            // bottom padding, so half of each starts the first row below the
+            // header's fade.
+            .pt(px(TOOLBAR_FADE / 2.0))
             .pb(px(ROW_INSET / 2.0))
             .flex_1()
             .into_any_element()
@@ -429,7 +435,7 @@ impl Reader {
         // The list fills the pane and scrolls under the floating header.
         div()
             .relative()
-            .w(px(TIMELINE_WIDTH))
+            .w(px(Self::timeline_width(window)))
             .flex_none()
             .h_full()
             .flex()
@@ -923,6 +929,16 @@ impl Reader {
         }
     }
 
+    /// The timeline's width in this window: its full width, narrowed to
+    /// leave the article `ARTICLE_WIDTH_MIN` but no narrower than
+    /// `TIMELINE_WIDTH_MIN`.
+    fn timeline_width(window: &Window) -> f32 {
+        let spare = f32::from(window.viewport_size().width) - SIDEBAR_WIDTH - ARTICLE_WIDTH_MIN;
+        let width = spare.clamp(TIMELINE_WIDTH_MIN, TIMELINE_WIDTH);
+        assert!((TIMELINE_WIDTH_MIN..=TIMELINE_WIDTH).contains(&width));
+        width
+    }
+
     /// Wraps `text` to the timeline cell's text width and cuts it after at
     /// most `lines_max` lines, ending a cut on a word with an ellipsis.
     /// Returns the text and the lines it fills.
@@ -937,7 +953,7 @@ impl Reader {
         window: &Window,
     ) -> (String, usize) {
         assert!(lines_max >= 1);
-        let width = TIMELINE_WIDTH
+        let width = Self::timeline_width(window)
             - 2.0 * ROW_INSET
             - ROW_DOT_COLUMN
             - ROW_ICON
