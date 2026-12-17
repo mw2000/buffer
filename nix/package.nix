@@ -40,6 +40,7 @@ rustPlatform.buildRustPackage {
       ../Cargo.lock
       ../bin
       ../crates
+      ../assets/logo.svg
       ../packaging
     ];
   };
@@ -67,11 +68,11 @@ rustPlatform.buildRustPackage {
 
   postInstall = ''
     install -Dm644 packaging/buffer.desktop $out/share/applications/buffer.desktop
-    install -Dm644 packaging/buffer.svg $out/share/icons/hicolor/scalable/apps/buffer.svg
+    install -Dm644 assets/logo.svg $out/share/icons/hicolor/scalable/apps/buffer.svg
     for size in 32 48 64 128 256 512; do
       dir=$out/share/icons/hicolor/''${size}x''${size}/apps
       mkdir -p $dir
-      rsvg-convert -w $size -h $size packaging/buffer.svg -o $dir/buffer.png
+      rsvg-convert -w $size -h $size assets/logo.svg -o $dir/buffer.png
     done
   '';
 

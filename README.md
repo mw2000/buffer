@@ -4,7 +4,7 @@ Buffer is a free and open-source feed reader for Linux, modelled on [NetNewsWire
 
 It supports [RSS](https://cyber.harvard.edu/rss/rss.html), [Atom](https://datatracker.ietf.org/doc/html/rfc4287), and [JSON Feed](https://jsonfeed.org/), and imports and exports OPML. It keeps NetNewsWire's three panes and its single-key shortcuts. Your subscriptions and read state stay on your disk: no account, no sync.
 
-![Buffer showing a feed, its timeline, and an article](screenshot.png)
+![Buffer showing a feed, its timeline, and an article](assets/screenshot.png)
 
 You can [report bugs and make feature requests](https://github.com/mw2000/buffer/issues) here on GitHub.
 
