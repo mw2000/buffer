@@ -1,20 +1,16 @@
-//! The Buffer app: the GPUI reader window, and the adapters that give the
-//! core real time, HTTP, and files. `main` opens it in a window; the e2e
-//! suite drives the same window headless.
+//! The GPUI reader window: its views, keys, menus, sheets, and theme, on
+//! [`Services`] started over the real adapters. `main` opens it in a window;
+//! the e2e suite drives the same window headless.
 
 mod assets;
 mod backdrop;
-mod clock;
-mod fetcher;
 mod frames;
 mod glass;
-mod images;
 mod menus;
 mod overlays;
 mod reader;
 mod rich_text;
 mod sheets;
-mod storage;
 mod theme;
 mod view;
 
@@ -22,19 +18,17 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use buffer_engine::Engine;
+use buffer_io::clock::{self, SystemClock};
+use buffer_io::fetcher::HttpFetcher;
+use buffer_io::storage::{FsDisk, Persistence};
 use buffer_model::time::Clock as _;
 use buffer_storage::journal::Journal;
 use gpui::WindowBackgroundAppearance;
 
 pub use crate::assets::Assets;
 use crate::backdrop::Backdrop;
-use crate::clock::SystemClock;
-pub use crate::fetcher::HttpFetcher;
 use crate::frames::Frames;
-pub use crate::images::ImageClient;
 pub use crate::reader::{Quit, Reader, bind_keys};
-pub use crate::storage::FsDisk;
-use crate::storage::Persistence;
 
 /// The reader's engine and the threads behind it, started on a data
 /// directory before any window exists.

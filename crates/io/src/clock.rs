@@ -8,7 +8,7 @@ use buffer_model::time::{Clock, Timestamp};
 /// System time, clamped so it never goes backwards (the [`Clock`] contract)
 /// even if the user or NTP moves the wall clock.
 #[derive(Debug, Default)]
-pub(crate) struct SystemClock {
+pub struct SystemClock {
     last: Cell<Timestamp>,
 }
 
@@ -23,7 +23,8 @@ impl Clock for SystemClock {
 }
 
 /// A seed for the engine's jitter, from the clock's sub-second noise.
-pub(crate) fn seed() -> u64 {
+#[must_use]
+pub fn seed() -> u64 {
     let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_nanos());
     u64::try_from(nanos % u128::from(u64::MAX)).unwrap_or(0)
 }

@@ -5,13 +5,10 @@
 //! of blocking worker threads over a bounded queue, so pictures share no
 //! threads with feed fetches and never touch the UI thread.
 
-use buffer_library::Source;
 use buffer_model::limits::{IMAGE_BYTES_MAX, IMAGE_FETCH_INFLIGHT_MAX, IMAGE_QUEUE_MAX};
-use buffer_model::source::SourceKind;
 use futures::FutureExt as _;
 use futures::channel::oneshot;
 use futures::future::BoxFuture;
-use gpui::SharedString;
 use gpui::http_client::{
     AsyncBody, HttpClient, Request, Response, Result, Url, anyhow, http::HeaderValue,
 };
@@ -94,16 +91,4 @@ impl HttpClient for ImageClient {
         }
         .boxed()
     }
-}
-
-/// The site's own `/favicon.ico`. Asking the site, not a favicon service,
-/// keeps the reading list private.
-pub(crate) fn favicon_url(source: &Source) -> Option<SharedString> {
-    let site = match &source.kind {
-        SourceKind::HackerNews { .. } => "https://news.ycombinator.com".to_owned(),
-        kind => source.site_url.clone().unwrap_or_else(|| kind.feed_url()),
-    };
-    let (scheme, rest) = site.split_once("://")?;
-    let host = rest.split(['/', '?', '#']).next().filter(|host| !host.is_empty())?;
-    Some(format!("{scheme}://{host}/favicon.ico").into())
 }

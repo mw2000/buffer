@@ -1,20 +1,18 @@
 //! Opens Buffer's window on the user's library, with telemetry set up for
 //! the life of the process.
 
-mod telemetry;
-
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Instant;
 
-use buffer::{Assets, ImageClient, Quit, Reader, Services, bind_keys};
+use buffer_io::images::ImageClient;
+use buffer_io::telemetry::Telemetry;
+use buffer_ui::{Assets, Quit, Reader, Services, bind_keys};
 use gpui::{
     App, AppContext as _, Application, Bounds, TitlebarOptions, WindowBounds, WindowOptions, px,
     size,
 };
-
-use crate::telemetry::Telemetry;
 
 fn main() -> ExitCode {
     let launched = Instant::now();

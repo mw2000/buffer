@@ -6,6 +6,7 @@ use std::time::Instant;
 use buffer_library::{Entry, EntryId, FolderId, Source, View as Filter};
 use buffer_model::article::{Block, ListMarker};
 use buffer_model::limits::ENTRIES_MAX;
+use buffer_model::source::SourceKind;
 use buffer_model::time::{Clock as _, Timestamp};
 use gpui::{
     AnyElement, ClickEvent, Context, Font, FontWeight, Hsla, ImageSource, IntoElement, MouseButton,
@@ -14,7 +15,6 @@ use gpui::{
 };
 
 use crate::glass::{self, Elevation};
-use crate::images::favicon_url;
 use crate::menus::MenuTarget;
 use crate::overlays::button;
 use crate::reader::{ARTICLE_TAIL, DraggedFeed, Reader, SidebarRow};
@@ -1144,4 +1144,16 @@ fn full_date(published: Timestamp) -> String {
     instant(published)
         .map(|date| date.strftime("%b %-d, %Y at %-I:%M %p").to_string())
         .unwrap_or_default()
+}
+
+/// The site's own `/favicon.ico`. Asking the site, not a favicon service,
+/// keeps the reading list private.
+fn favicon_url(source: &Source) -> Option<SharedString> {
+    let site = match &source.kind {
+        SourceKind::HackerNews { .. } => "https://news.ycombinator.com".to_owned(),
+        kind => source.site_url.clone().unwrap_or_else(|| kind.feed_url()),
+    };
+    let (scheme, rest) = site.split_once("://")?;
+    let host = rest.split(['/', '?', '#']).next().filter(|host| !host.is_empty())?;
+    Some(format!("{scheme}://{host}/favicon.ico").into())
 }

@@ -105,14 +105,18 @@ fn sync_dir(_dir: &Path) -> std::io::Result<()> {
 /// The persistence thread. The UI hands it ops that already applied to the
 /// live library; it journals them in order.
 #[derive(Debug)]
-pub(crate) struct Persistence {
+pub struct Persistence {
     sender: Option<flume::Sender<Vec<Op>>>,
     thread: Option<JoinHandle<()>>,
 }
 
 impl Persistence {
     /// Moves the journal onto its own thread.
-    pub(crate) fn start(journal: Journal<FsDisk>) -> std::io::Result<Self> {
+    ///
+    /// # Errors
+    ///
+    /// Fails if the thread cannot be spawned.
+    pub fn start(journal: Journal<FsDisk>) -> std::io::Result<Self> {
         let (sender, receiver) = flume::bounded::<Vec<Op>>(JOURNAL_QUEUE_MAX);
         let thread = std::thread::Builder::new()
             .name("persistence".to_owned())
@@ -121,7 +125,7 @@ impl Persistence {
     }
 
     /// Queues ops for journaling. Returns at once unless the queue is full.
-    pub(crate) fn persist(&self, ops: &[Op]) {
+    pub fn persist(&self, ops: &[Op]) {
         let Some(sender) = &self.sender else { return };
         for batch in ops.chunks(JOURNAL_BATCH_MAX) {
             if sender.send(batch.to_vec()).is_err() {
@@ -132,7 +136,7 @@ impl Persistence {
     }
 
     /// Flushes everything queued and stops the thread.
-    pub(crate) fn shutdown(&mut self) {
+    pub fn shutdown(&mut self) {
         drop(self.sender.take());
         if let Some(thread) = self.thread.take()
             && thread.join().is_err()

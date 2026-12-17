@@ -1,0 +1,28 @@
+[package]
+name = "buffer-io"
+description = "The real adapters behind Buffer's ports: clock, HTTP, files, and telemetry."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+buffer-engine.workspace = true
+buffer-ingest.workspace = true
+buffer-library.workspace = true
+buffer-model.workspace = true
+buffer-storage.workspace = true
+flume.workspace = true
+futures.workspace = true
+gpui.workspace = true
+opentelemetry.workspace = true
+opentelemetry-stdout.workspace = true
+opentelemetry_sdk.workspace = true
+tracing.workspace = true
+tracing-opentelemetry.workspace = true
+tracing-subscriber.workspace = true
+ureq.workspace = true
+
+[lints]
+workspace = true

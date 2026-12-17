@@ -7,10 +7,12 @@ members = [
     "crates/engine",
     "crates/fuzz",
     "crates/ingest",
+    "crates/io",
     "crates/library",
     "crates/model",
     "crates/opml",
     "crates/storage",
+    "crates/ui",
     "crates/xattr",
 ]
 
@@ -22,13 +24,14 @@ repository = "https://github.com/mw2000/buffer"
 rust-version = "1.90"
 
 [workspace.dependencies]
-buffer = { path = "bin/buffer" }
 buffer-engine = { path = "crates/engine" }
 buffer-ingest = { path = "crates/ingest" }
+buffer-io = { path = "crates/io" }
 buffer-library = { path = "crates/library" }
 buffer-model = { path = "crates/model" }
 buffer-opml = { path = "crates/opml" }
 buffer-storage = { path = "crates/storage" }
+buffer-ui = { path = "crates/ui" }
 
 crc32fast = "1.5"
 dirs = "6"

@@ -4,8 +4,9 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use buffer::{FsDisk, HttpFetcher};
 use buffer_engine::{Command, Engine};
+use buffer_io::fetcher::HttpFetcher;
+use buffer_io::storage::FsDisk;
 use buffer_library::{Library, Op, OpError};
 use buffer_model::time::Timestamp;
 use buffer_storage::journal::{Journal, Recovery};
